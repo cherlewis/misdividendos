@@ -19,6 +19,7 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
     datos_extraidos = []
     archivos_fallidos = []
     archivos_no_derecho = []
+    debug_info = []
 
     try:
         res_emp = (
@@ -84,21 +85,21 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
                 ).strip()
 
                 titulos_str, empresa_pdf = "0", "Desconocida"
-                match_emp_tit = re.search(r"^(.*?)\s+(\d[\d\.]*)$", texto_antes)
-                if match_emp_tit:
-                    empresa_pdf = match_emp_tit.group(1).strip()
-                    titulos_str = match_emp_tit.group(2).strip()
+                match_tit_emp = re.search(r"^(\d[\d\.]*)\s+(.*?)$", texto_antes)
+                if match_tit_emp:
+                    titulos_str = match_tit_emp.group(1).strip()
+                    empresa_pdf = match_tit_emp.group(2).strip()
                 else:
-                    match_tit_emp = re.search(r"^(\d[\d\.]*)\s+(.*?)$", texto_antes)
-                    if match_tit_emp:
-                        titulos_str = match_tit_emp.group(1).strip()
-                        empresa_pdf = match_tit_emp.group(2).strip()
+                    match_emp_tit = re.search(r"^(.*?)\s+(\d[\d\.]*)$", texto_antes)
+                    if match_emp_tit:
+                        empresa_pdf = match_emp_tit.group(1).strip()
+                        titulos_str = match_emp_tit.group(2).strip()
                     else:
                         empresa_pdf = texto_antes
 
                 texto_despues = texto_unido[match_isin.end() :].strip()
                 match_despues = re.search(
-                    r"^([A-Za-z0-9\.\-\(\) ]+?)\s+(Compra|Venta)\s+(.*?)(?:Detalle|Cuenta de|1007|Fecha y hora|$)",
+                    r"^([A-Za-z0-9\.\-\(\) ]+?)\s+(Compra|Venta)\s+(.*?)(?:Detalle|Desglose|Cuenta de|1007|Fecha y hora|Tipo de orden|$)",
                     texto_despues,
                     re.IGNORECASE,
                 )
@@ -108,23 +109,47 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
 
                 tipo_op = match_despues.group(2).capitalize()
                 bloque_importes = match_despues.group(3).strip()
-                importes = re.findall(r"[\d\.,]+\s*[A-Za-z]{2,3}", bloque_importes)
-                if len(importes) < 6:
+                # Solo aceptamos importes seguidos de una divisa real (evita capturar "67 Tit", "67 Lim", etc.)
+                importes = re.findall(
+                    r"[\d\.,]+\s*(?:EUR|EUF|EU|USD|USF|US|GBP|CHF|CAD|€|\$|£)(?![A-Za-z])",
+                    bloque_importes,
+                    re.IGNORECASE,
+                )
+                if len(importes) < 5:
                     archivos_fallidos.append(archivo.name)
                     continue
 
-                imp_op = round(euro_a_numero(fix_currency(importes[0])), 2)
-                comision_ing = round(euro_a_numero(fix_currency(importes[2])), 2)
-                gastos_bolsa = round(euro_a_numero(fix_currency(importes[3])), 2)
-                impuestos = round(euro_a_numero(fix_currency(importes[4])), 2)
-                if len(importes) >= 7:
-                    com_cambio = round(euro_a_numero(fix_currency(importes[5])), 2)
-                    imp_total = round(euro_a_numero(fix_currency(importes[6])), 2)
-                else:
-                    com_cambio = 0.0
-                    imp_total = round(euro_a_numero(fix_currency(importes[5])), 2)
+                vals = [euro_a_numero(fix_currency(x)) for x in importes]
+                signo_com = 1 if tipo_op == "Compra" else -1
 
-                gastos_tot = round(gastos_bolsa + impuestos + com_cambio, 2)
+                if len(vals) >= 7:
+                    comision_ing = round(vals[2], 2)
+                    gastos_bolsa = round(vals[3], 2)
+                    impuestos = round(vals[4], 2)
+                    com_cambio = round(vals[5], 2)
+                    imp_total = round(vals[6], 2)
+                    gastos_tot = round(gastos_bolsa + impuestos + com_cambio, 2)
+                elif len(vals) == 6:
+                    comision_ing = round(vals[2], 2)
+                    gastos_bolsa = round(vals[3], 2)
+                    impuestos = round(vals[4], 2)
+                    imp_total = round(vals[5], 2)
+                    gastos_tot = round(gastos_bolsa + impuestos, 2)
+                else:
+                    comision_ing = round(vals[2], 2)
+                    gastos_tot = round(vals[3], 2)
+                    imp_total = round(vals[4], 2)
+
+                # Comprobación contable para distinguir automáticamente Importe Op. vs Precio unitario
+                fees_tot = round(comision_ing + gastos_tot, 2)
+                err_v0 = abs((vals[0] + signo_com * fees_tot) - imp_total)
+                err_v1 = abs((vals[1] + signo_com * fees_tot) - imp_total)
+                if err_v1 < err_v0:
+                    precio_unit = vals[0]
+                    imp_op = round(vals[1], 2)
+                else:
+                    imp_op = round(vals[0], 2)
+                    precio_unit = vals[1]
 
                 fechas = re.findall(r"(\d{2}/\d{2}/\d{4})", texto_unido)
                 fecha_str = fechas[1] if len(fechas) > 1 else (fechas[0] if fechas else "")
@@ -158,6 +183,26 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
                 )
                 num_derechos = extraer_entero_derechos(titulos_str)
 
+                # Validación cruzada: si el ticker traía un sufijo numérico (ej. "VID.D 1026"),
+                # verificamos contra Importe Op. / Precio para corregir el nº real de derechos
+                if precio_unit > 0 and imp_op > 0:
+                    estimado = int(round(imp_op / precio_unit))
+                    if estimado > 0:
+                        err_actual = abs((num_derechos * precio_unit) - imp_op)
+                        err_estimado = abs((estimado * precio_unit) - imp_op)
+                        if num_derechos == 0 or (err_actual > max(1.0, imp_op * 0.05) and err_estimado <= max(0.5, imp_op * 0.02)):
+                            num_derechos = estimado
+
+                debug_info.append(
+                    {
+                        "Archivo": archivo.name,
+                        "texto_antes": texto_antes,
+                        "bloque_importes": bloque_importes,
+                        "importes_detectados": importes,
+                        "precio_detectado": precio_unit,
+                    }
+                )
+
                 datos_extraidos.append(
                     {
                         "Guardar": tipo_op == "Compra",
@@ -182,7 +227,7 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
         barra.progress((i + 1) / total)
 
     estado_txt.empty()
-    return datos_extraidos, archivos_no_derecho, archivos_fallidos
+    return datos_extraidos, archivos_no_derecho, archivos_fallidos, debug_info
 
 
 # ==========================================
@@ -500,11 +545,12 @@ def mostrar_gestor_derechos():
         if archivos_der_pdf:
             firma_lote = "".join([f"{a.name}_{a.size}" for a in archivos_der_pdf])
             if st.session_state.get("der_pdf_firma") != firma_lote:
-                extraidos, no_derechos, fallidos = _leer_pdfs_derechos_ing(archivos_der_pdf, supabase)
+                extraidos, no_derechos, fallidos, debug_info = _leer_pdfs_derechos_ing(archivos_der_pdf, supabase)
                 st.session_state["der_pdf_firma"] = firma_lote
                 st.session_state["der_pdf_data"] = extraidos
                 st.session_state["der_pdf_no_der"] = no_derechos
                 st.session_state["der_pdf_fallos"] = fallidos
+                st.session_state["der_pdf_debug"] = debug_info
 
             if st.session_state.get("der_pdf_no_der"):
                 lista_nd = "\n".join([f"- {x}" for x in st.session_state["der_pdf_no_der"]])
@@ -614,6 +660,18 @@ def mostrar_gestor_derechos():
                                     )
                             except Exception as e:
                                 st.error(f"❌ Error al guardar en `{Tablas.DERECHOS}`: {e}")
+
+            if st.session_state.get("der_pdf_debug"):
+                with st.expander("🔍 Depuración: ver texto leído del PDF (solo si algún dato no cuadra)"):
+                    for dbg in st.session_state["der_pdf_debug"]:
+                        st.markdown(f"**{dbg['Archivo']}**")
+                        st.code(
+                            f"Antes del ISIN : {dbg['texto_antes']}\n"
+                            f"Bloque importes: {dbg['bloque_importes']}\n"
+                            f"Importes       : {dbg['importes_detectados']}\n"
+                            f"Precio unit.   : {dbg['precio_detectado']}",
+                            language="text",
+                        )
 
     # -------------------------------------------------------------
     # PESTAÑA 2: PENDIENTES DE CANJE
