@@ -509,7 +509,7 @@ def mostrar_gestor_empresas():
 def mostrar_gestor_derechos():
     st.markdown("## Gestor de Derechos y Scrip Dividends")
     st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Sube tus PDFs de compra de derechos de ING, contrólalos en bandeja y ciérralos en 1 clic cuando te entreguen las acciones.</p>",
+        "<p style='color: #8FA3C2; margin-top:-10px;'>Sube tus PDFs de compra de derechos de ING, contrólalos en bandeja y ciérralos operación por operación cuando te entreguen las acciones.</p>",
         unsafe_allow_html=True,
     )
 
@@ -600,7 +600,7 @@ def mostrar_gestor_derechos():
                 df_ventas_der = df_prev[df_prev["Operación"] == "Venta"]
                 if not df_ventas_der.empty:
                     st.info(
-                        "💡 Has subido también PDF(s) de **Venta de derechos**. Los dejamos desmarcados por defecto; puedes consultar aquí su importe y cantidad para anotarlos como *Derechos sobrantes vendidos* al cerrar la ampliación."
+                        "💡 Has subido también PDF(s) de **Venta de derechos**. Los dejamos desmarcados por defecto; puedes consultar aquí su importe y cantidad."
                     )
 
                 st.markdown("##### 👀 Revisa los datos leídos (puedes editar el nombre de la ampliación o notas si quieres):")
@@ -706,7 +706,7 @@ def mostrar_gestor_derechos():
                         )
 
     # -------------------------------------------------------------
-    # PESTAÑA 2: PENDIENTES DE CANJE
+    # PESTAÑA 2: PENDIENTES DE CANJE (OPERACIÓN POR OPERACIÓN)
     # -------------------------------------------------------------
     with tab_pend:
         if df_pend.empty:
@@ -714,6 +714,9 @@ def mostrar_gestor_derechos():
                 "🎉 No tienes compras de derechos pendientes de canje. Sube tus PDFs en la primera pestaña para empezar."
             )
         else:
+            # Ordenamos cronológicamente (de la más antigua a la más reciente)
+            df_pend_ord = df_pend.sort_values(by=[D.FECHA_COMPRA, D.ID], ascending=[True, True]).reset_index(drop=True)
+
             st.subheader("Compras de derechos en curso")
             cols_p = [
                 c
@@ -728,182 +731,229 @@ def mostrar_gestor_derechos():
                     D.COMISION,
                     D.GASTOS,
                 ]
-                if c in df_pend.columns
+                if c in df_pend_ord.columns
             ]
-            st.dataframe(df_pend[cols_p], use_container_width=True, hide_index=True)
+            st.dataframe(df_pend_ord[cols_p], use_container_width=True, hide_index=True)
 
             st.markdown("---")
-            st.subheader("Cerrar Ampliación y Generar Movimientos en Cartera")
-            st.caption("Puedes seleccionar una o varias compras de derechos de la misma empresa si compraste en días distintos.")
-
-            empresas_pend = sorted(df_pend[D.EMPRESA].dropna().unique().tolist())
-            emp_cerrar = st.selectbox("🏢 Selecciona la empresa a cerrar:", empresas_pend)
-            df_pend_emp = df_pend[df_pend[D.EMPRESA] == emp_cerrar].copy()
-
-            opciones_ids = {
-                f"ID {int(r[D.ID])} | {r.get(D.FECHA_COMPRA, '')} | {int(r.get(D.NUM_DERECHOS) or 0)} der. | {formatear_moneda(float(r.get(D.COSTE_TOTAL) or 0))} ({r.get(D.NOMBRE_AMPLIACION) or 'Sin nombre'})": int(r[D.ID])
-                for _, r in df_pend_emp.iterrows()
-            }
-
-            seleccion_etiquetas = st.multiselect(
-                "🎟️ Selecciona las compras de derechos incluidas en este canje:",
-                list(opciones_ids.keys()),
-                default=list(opciones_ids.keys()),
+            st.subheader("Cerrar Operación y Generar Movimientos en Cartera")
+            st.caption(
+                "Cada compra de derechos se gestiona de forma independiente con sus propios derechos gratis, proporción de canje y fecha de entrega."
             )
 
-            if seleccion_etiquetas:
-                ids_seleccionados = [opciones_ids[lbl] for lbl in seleccion_etiquetas]
-                df_sel = df_pend_emp[df_pend_emp[D.ID].isin(ids_seleccionados)]
-
-                isin_matriz_sel = str(df_sel.iloc[0][D.ISIN_MATRIZ]).strip().upper()
-                tot_der_comp = int(pd.to_numeric(df_sel[D.NUM_DERECHOS], errors="coerce").fillna(0).sum())
-                tot_imp_op = round(float(pd.to_numeric(df_sel[D.IMPORTE_OP], errors="coerce").fillna(0).sum()), 2)
-                tot_com = round(float(pd.to_numeric(df_sel[D.COMISION], errors="coerce").fillna(0).sum()), 2)
-                tot_gastos = round(float(pd.to_numeric(df_sel[D.GASTOS], errors="coerce").fillna(0).sum()), 2)
-                tot_coste = round(float(pd.to_numeric(df_sel[D.COSTE_TOTAL], errors="coerce").fillna(0).sum()), 2)
-
-                with st.container(border=True):
-                    st.markdown(f"**Resumen consolidado para `{emp_cerrar}` (`{isin_matriz_sel}`):**")
-                    s1, s2, s3 = st.columns(3)
-                    s1.metric("Derechos Comprados", f"{tot_der_comp:,}".replace(",", "."))
-                    s2.metric("Coste Total (con comisiones)", formatear_moneda(tot_coste))
-                    s3.metric("Comisiones + Gastos", formatear_moneda(tot_com + tot_gastos))
-
-                # Solo 3 datos de entrada: todo lo demás se calcula automáticamente
-                c_f1, c_f2, c_f3 = st.columns(3)
-                fecha_entrega = c_f1.date_input("📅 Fecha entrega acciones (ING)", value=datetime.now().date())
-                der_gratis = c_f2.number_input(
-                    "🎁 Derechos gratis recibidos",
-                    min_value=0,
-                    value=0,
-                    step=1,
-                    help="Derechos gratuitos recibidos por las acciones que ya tenías en cartera.",
+            # Selector individual por operación (nunca mezcla ampliaciones de distintos años por defecto)
+            opciones_ops = {}
+            for _, r in df_pend_ord.iterrows():
+                etiqueta = (
+                    f"{r.get(D.FECHA_COMPRA, '')} · {r.get(D.EMPRESA, '')} · "
+                    f"{int(r.get(D.NUM_DERECHOS) or 0)} der. · "
+                    f"{formatear_moneda(float(r.get(D.COSTE_TOTAL) or 0))} "
+                    f"({r.get(D.NOMBRE_AMPLIACION) or 'Sin nombre'}) [ID {int(r[D.ID])}]"
                 )
-                prop_canje = c_f3.number_input(
-                    "⚖️ Proporción canje (der. por 1 acción)",
-                    min_value=1,
-                    value=20,
-                    step=1,
-                    help="Número de derechos necesarios para conseguir 1 acción nueva.",
+                opciones_ops[etiqueta] = int(r[D.ID])
+
+            op_seleccionada_lbl = st.selectbox(
+                "🎟️ Selecciona la operación / ampliación que quieres cerrar:",
+                list(opciones_ops.keys()),
+            )
+            id_principal = opciones_ops[op_seleccionada_lbl]
+            fila_principal = df_pend_ord[df_pend_ord[D.ID] == id_principal].iloc[0]
+            emp_cerrar = str(fila_principal[D.EMPRESA]).strip().upper()
+
+            # Opción secundaria (vacía por defecto) por si el usuario compró derechos en 2 días de la MISMA ampliación
+            ids_seleccionados = [id_principal]
+            df_otras_emp = df_pend_ord[
+                (df_pend_ord[D.EMPRESA] == emp_cerrar) & (df_pend_ord[D.ID] != id_principal)
+            ]
+            if not df_otras_emp.empty:
+                with st.expander(
+                    f"🔗 ¿Compraste más derechos en otro día para esta misma ampliación de {emp_cerrar}? (Opcional)"
+                ):
+                    st.caption(
+                        "Úsalo únicamente si hiciste varias compras parciales para la misma ampliación y fecha de entrega. Déjalo vacío para cerrar solo la operación seleccionada."
+                    )
+                    otras_opts = {
+                        f"{r.get(D.FECHA_COMPRA, '')} · {int(r.get(D.NUM_DERECHOS) or 0)} der. · {formatear_moneda(float(r.get(D.COSTE_TOTAL) or 0))} ({r.get(D.NOMBRE_AMPLIACION) or 'Sin nombre'}) [ID {int(r[D.ID])}]": int(r[D.ID])
+                        for _, r in df_otras_emp.iterrows()
+                    }
+                    extras_lbl = st.multiselect(
+                        "Añadir otra compra a este mismo cierre:",
+                        list(otras_opts.keys()),
+                        default=[],
+                        key=f"extras_{id_principal}",
+                    )
+                    ids_seleccionados.extend([otras_opts[x] for x in extras_lbl])
+
+            df_sel = df_pend_ord[df_pend_ord[D.ID].isin(ids_seleccionados)]
+            isin_matriz_sel = str(fila_principal[D.ISIN_MATRIZ]).strip().upper()
+            nombre_amp_sel = str(fila_principal.get(D.NOMBRE_AMPLIACION) or "").strip()
+            fecha_compra_ref = str(fila_principal.get(D.FECHA_COMPRA) or "")
+
+            tot_der_comp = int(pd.to_numeric(df_sel[D.NUM_DERECHOS], errors="coerce").fillna(0).sum())
+            tot_imp_op = round(float(pd.to_numeric(df_sel[D.IMPORTE_OP], errors="coerce").fillna(0).sum()), 2)
+            tot_com = round(float(pd.to_numeric(df_sel[D.COMISION], errors="coerce").fillna(0).sum()), 2)
+            tot_gastos = round(float(pd.to_numeric(df_sel[D.GASTOS], errors="coerce").fillna(0).sum()), 2)
+            tot_coste = round(float(pd.to_numeric(df_sel[D.COSTE_TOTAL], errors="coerce").fillna(0).sum()), 2)
+
+            with st.container(border=True):
+                titulo_res = f"**Resumen de la operación: `{emp_cerrar}` (`{isin_matriz_sel}`)**"
+                if nombre_amp_sel:
+                    titulo_res += f" · {nombre_amp_sel}"
+                if len(ids_seleccionados) > 1:
+                    titulo_res += f" *(agrupando {len(ids_seleccionados)} compras)*"
+                st.markdown(titulo_res)
+                s1, s2, s3 = st.columns(3)
+                s1.metric("Derechos Comprados", f"{tot_der_comp:,}".replace(",", "."))
+                s2.metric("Coste Total (con comisiones)", formatear_moneda(tot_coste))
+                s3.metric("Comisiones + Gastos", formatear_moneda(tot_com + tot_gastos))
+
+            # Fecha inicial basada en la fecha de compra de esa operación (comodísimo para cerrar históricos de 2025/2026)
+            try:
+                fecha_default = datetime.strptime(fecha_compra_ref, "%Y-%m-%d").date()
+            except Exception:
+                fecha_default = datetime.now().date()
+
+            # Solo 3 datos de entrada por operación: todo lo demás se calcula automáticamente
+            c_f1, c_f2, c_f3 = st.columns(3)
+            fecha_entrega = c_f1.date_input(
+                "📅 Fecha entrega acciones (ING)",
+                value=fecha_default,
+                key=f"fecha_ent_{id_principal}",
+            )
+            der_gratis = c_f2.number_input(
+                "🎁 Derechos gratis recibidos",
+                min_value=0,
+                value=0,
+                step=1,
+                key=f"der_gr_{id_principal}",
+                help="Derechos gratuitos recibidos en esta ampliación concreta.",
+            )
+            prop_canje = c_f3.number_input(
+                "⚖️ Proporción canje (der. por 1 acción)",
+                min_value=1,
+                value=20,
+                step=1,
+                key=f"prop_canje_{id_principal}",
+                help="Número de derechos necesarios para conseguir 1 acción nueva en esta ampliación.",
+            )
+
+            # Cálculo automático completo del canje
+            acc_gratis = der_gratis // prop_canje
+            sobrantes_gratis = der_gratis % prop_canje
+            total_derechos = der_gratis + tot_der_comp
+            total_acciones = total_derechos // prop_canje
+            acc_redondeo = total_acciones - acc_gratis
+            sobrantes_finales = total_derechos % prop_canje
+
+            with st.container(border=True):
+                st.markdown("**🧮 Cálculo automático del canje:**")
+                m1, m2, m3 = st.columns(3)
+                m1.metric("Acciones Gratis (0 €)", int(acc_gratis))
+                m2.metric("Acciones Totales Obtenidas", int(total_acciones))
+                m3.metric("Derechos Sobrantes", int(sobrantes_finales))
+
+                if der_gratis > 0:
+                    st.caption(
+                        f"Con **{der_gratis}** derechos gratis ({prop_canje}x1) obtienes **{acc_gratis}** acción(es) gratis y sobran **{sobrantes_gratis}** derechos. "
+                        f"Al sumar tus **{tot_der_comp}** derechos comprados (**{sobrantes_gratis + tot_der_comp}** derechos), obtienes **{acc_redondeo}** acción(es) adicionales, "
+                        f"lo que hace un total de **{total_acciones}** acción(es) ({acc_redondeo} + {acc_gratis})."
+                    )
+
+                if total_acciones > 0 and sobrantes_finales == 0:
+                    st.success(f"✅ Cuadre exacto: **{total_acciones}** acción(es) nuevas en total y **0** derechos sobrantes.")
+                elif sobrantes_finales > 0:
+                    st.info(f"ℹ️ Tras obtener **{total_acciones}** acción(es) en total, sobran **{sobrantes_finales}** derechos sin canjear.")
+
+            filas_preview = []
+            fecha_sql = fecha_entrega.strftime("%Y-%m-%d")
+            if acc_gratis > 0:
+                filas_preview.append(
+                    {
+                        CV.ISIN: isin_matriz_sel,
+                        CV.TITULOS: float(acc_gratis),
+                        CV.TIPO_OPERACION: "Suscripción Liberada (Scrip)",
+                        CV.PRECIO: 0.0,
+                        CV.IMPORTE_OP: 0.0,
+                        CV.COMISION: 0.0,
+                        CV.GASTOS: 0.0,
+                        CV.TOTAL_COMISION: 0.0,
+                        CV.IMPORTE_TOTAL: 0.0,
+                        CV.FECHA_EJECUCION: fecha_sql,
+                        CV.COMISION_CAMBIO: 0.0,
+                    }
+                )
+            if acc_redondeo > 0:
+                precio_unit = round(tot_coste / acc_redondeo, 4)
+                imp_op_final = tot_imp_op if tot_imp_op > 0 else round(tot_coste - tot_com - tot_gastos, 2)
+                filas_preview.append(
+                    {
+                        CV.ISIN: isin_matriz_sel,
+                        CV.TITULOS: float(acc_redondeo),
+                        CV.TIPO_OPERACION: "Compra (Derechos Scrip)",
+                        CV.PRECIO: precio_unit,
+                        CV.IMPORTE_OP: round(imp_op_final, 2),
+                        CV.COMISION: tot_com,
+                        CV.GASTOS: tot_gastos,
+                        CV.TOTAL_COMISION: round(tot_com + tot_gastos, 2),
+                        CV.IMPORTE_TOTAL: tot_coste,
+                        CV.FECHA_EJECUCION: fecha_sql,
+                        CV.COMISION_CAMBIO: 0.0,
+                    }
                 )
 
-                # Cálculo automático completo del canje
-                acc_gratis = der_gratis // prop_canje
-                sobrantes_gratis = der_gratis % prop_canje
-                total_derechos = der_gratis + tot_der_comp
-                total_acciones = total_derechos // prop_canje
-                acc_redondeo = total_acciones - acc_gratis
-                sobrantes_finales = total_derechos % prop_canje
+            if tot_coste > 0 and acc_redondeo == 0:
+                st.warning(
+                    "⚠️ Con esta proporción de canje y derechos gratis, tus derechos comprados no llegan a completar ninguna acción adicional "
+                    "(el coste pagado no se imputaría a ninguna acción). Revisa los datos antes de cerrar."
+                )
 
-                with st.container(border=True):
-                    st.markdown("**🧮 Cálculo automático del canje:**")
-                    m1, m2, m3 = st.columns(3)
-                    m1.metric("Acciones Gratis (0 €)", int(acc_gratis))
-                    m2.metric("Acciones Totales Obtenidas", int(total_acciones))
-                    m3.metric("Derechos Sobrantes", int(sobrantes_finales))
+            if filas_preview:
+                st.markdown(f"##### Vista previa exacta que se guardará en `{Tablas.COMPRA_VENTA}`:")
+                st.dataframe(pd.DataFrame(filas_preview), use_container_width=True, hide_index=True)
 
-                    if der_gratis > 0:
-                        st.caption(
-                            f"Con **{der_gratis}** derechos gratis ({prop_canje}x1) obtienes **{acc_gratis}** acción(es) gratis y sobran **{sobrantes_gratis}** derechos. "
-                            f"Al sumar tus **{tot_der_comp}** derechos comprados (**{sobrantes_gratis + tot_der_comp}** derechos), obtienes **{acc_redondeo}** acción(es) adicionales, "
-                            f"lo que hace un total de **{total_acciones}** acción(es) ({acc_redondeo} + {acc_gratis})."
-                        )
+                bloquear_cierre = tot_coste > 0 and acc_redondeo == 0
+                if st.button(
+                    f"✅ Cerrar operación y registrar en {Tablas.COMPRA_VENTA}",
+                    type="primary",
+                    use_container_width=True,
+                    disabled=bloquear_cierre,
+                ):
+                    with st.spinner("Registrando acciones en Cartera y cerrando ampliación..."):
+                        try:
+                            supabase.table(Tablas.COMPRA_VENTA).insert(filas_preview).execute()
+                            for idx_id in ids_seleccionados:
+                                upd_payload = {
+                                    D.ESTADO: "CERRADO",
+                                    D.FECHA_ENTREGA: fecha_sql,
+                                    D.PROPORCION_CANJE: int(prop_canje),
+                                }
+                                if idx_id == id_principal:
+                                    upd_payload.update(
+                                        {
+                                            D.DERECHOS_GRATIS: int(der_gratis),
+                                            D.ACCIONES_GRATIS: int(acc_gratis),
+                                            D.ACCIONES_REDONDEO: int(acc_redondeo),
+                                            D.ACCIONES_OBTENIDAS: int(total_acciones),
+                                            D.DERECHOS_VENDIDOS: 0,
+                                            D.IMPORTE_VENTA_DER: 0.0,
+                                        }
+                                    )
+                                else:
+                                    upd_payload.update({D.NOTAS: f"Consolidado en cierre con ID {id_principal}"})
+                                supabase.table(Tablas.DERECHOS).update(upd_payload).eq(D.ID, idx_id).execute()
 
-                    if total_acciones > 0 and sobrantes_finales == 0:
-                        st.success(f"✅ Cuadre exacto: **{total_acciones}** acción(es) nuevas en total y **0** derechos sobrantes.")
-                    elif sobrantes_finales > 0:
-                        st.info(f"ℹ️ Tras obtener **{total_acciones}** acción(es) en total, sobran **{sobrantes_finales}** derechos sin canjear.")
-                        st.info(f"ℹ️ Tras obtener **{total_acciones}** acción(es) en total, sobran **{sobrantes_finales}** derechos finales sin canjear.")
-
-                filas_preview = []
-                fecha_sql = fecha_entrega.strftime("%Y-%m-%d")
-                if acc_gratis > 0:
-                    filas_preview.append(
-                        {
-                            CV.ISIN: isin_matriz_sel,
-                            CV.TITULOS: float(acc_gratis),
-                            CV.TIPO_OPERACION: "Suscripción Liberada (Scrip)",
-                            CV.PRECIO: 0.0,
-                            CV.IMPORTE_OP: 0.0,
-                            CV.COMISION: 0.0,
-                            CV.GASTOS: 0.0,
-                            CV.TOTAL_COMISION: 0.0,
-                            CV.IMPORTE_TOTAL: 0.0,
-                            CV.FECHA_EJECUCION: fecha_sql,
-                            CV.COMISION_CAMBIO: 0.0,
-                        }
-                    )
-                if acc_redondeo > 0:
-                    precio_unit = round(tot_coste / acc_redondeo, 4)
-                    imp_op_final = tot_imp_op if tot_imp_op > 0 else round(tot_coste - tot_com - tot_gastos, 2)
-                    filas_preview.append(
-                        {
-                            CV.ISIN: isin_matriz_sel,
-                            CV.TITULOS: float(acc_redondeo),
-                            CV.TIPO_OPERACION: "Compra (Derechos Scrip)",
-                            CV.PRECIO: precio_unit,
-                            CV.IMPORTE_OP: round(imp_op_final, 2),
-                            CV.COMISION: tot_com,
-                            CV.GASTOS: tot_gastos,
-                            CV.TOTAL_COMISION: round(tot_com + tot_gastos, 2),
-                            CV.IMPORTE_TOTAL: tot_coste,
-                            CV.FECHA_EJECUCION: fecha_sql,
-                            CV.COMISION_CAMBIO: 0.0,
-                        }
-                    )
-
-                if tot_coste > 0 and acc_redondeo == 0:
-                    st.warning(
-                        "⚠️ Con esta proporción de canje y derechos gratis, tus derechos comprados no llegan a completar ninguna acción adicional "
-                        "(el coste pagado no se imputaría a ninguna acción). Revisa los datos antes de cerrar."
-                    )
-
-                if filas_preview:
-                    st.markdown(f"##### Vista previa exacta que se guardará en `{Tablas.COMPRA_VENTA}`:")
-                    st.dataframe(pd.DataFrame(filas_preview), use_container_width=True, hide_index=True)
-
-                    bloquear_cierre = tot_coste > 0 and acc_redondeo == 0
-                    if st.button(
-                        f"✅ Cerrar ampliación y registrar en {Tablas.COMPRA_VENTA}",
-                        type="primary",
-                        use_container_width=True,
-                        disabled=bloquear_cierre,
-                    ):
-                        with st.spinner("Registrando acciones en Cartera y cerrando ampliación..."):
-                            try:
-                                supabase.table(Tablas.COMPRA_VENTA).insert(filas_preview).execute()
-                                primer_id = ids_seleccionados[0]
-                                for idx_id in ids_seleccionados:
-                                    upd_payload = {
-                                        D.ESTADO: "CERRADO",
-                                        D.FECHA_ENTREGA: fecha_sql,
-                                        D.PROPORCION_CANJE: int(prop_canje),
-                                    }
-                                    if idx_id == primer_id:
-                                        upd_payload.update(
-                                            {
-                                                D.DERECHOS_GRATIS: int(der_gratis),
-                                                D.ACCIONES_GRATIS: int(acc_gratis),
-                                                D.ACCIONES_REDONDEO: int(acc_redondeo),
-                                                D.ACCIONES_OBTENIDAS: int(total_acciones),
-                                                D.DERECHOS_VENDIDOS: 0,
-                                                D.IMPORTE_VENTA_DER: 0.0,
-                                            }
-                                        )
-                                    else:
-                                        upd_payload.update({D.NOTAS: f"Consolidado en cierre con ID {primer_id}"})
-                                    supabase.table(Tablas.DERECHOS).update(upd_payload).eq(D.ID, idx_id).execute()
-
-                                st.success(
-                                    f"🎉 ¡Ampliación de {emp_cerrar} cerrada! Registradas {total_acciones} acciones bajo el ISIN `{isin_matriz_sel}`."
-                                )
-                                st.balloons()
-                                time.sleep(1.5)
-                                st.rerun()
-                            except Exception as e:
-                                st.error(f"❌ Error al cerrar la ampliación: {e}")
-                else:
-                    st.warning("Con la proporción de canje y los derechos actuales no se obtiene ninguna acción todavía. Revisa los datos introducidos.")
+                            st.success(
+                                f"🎉 ¡Ampliación de {emp_cerrar} ({fecha_sql}) cerrada! Registradas {total_acciones} acciones bajo el ISIN `{isin_matriz_sel}`."
+                            )
+                            st.balloons()
+                            time.sleep(1.5)
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"❌ Error al cerrar la ampliación: {e}")
+            else:
+                st.warning(
+                    "Con la proporción de canje y los derechos actuales no se obtiene ninguna acción todavía. Revisa los datos introducidos."
+                )
 
     # -------------------------------------------------------------
     # PESTAÑA 3: REGISTRO MANUAL / SCRIP 100% LIBERADO
