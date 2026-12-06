@@ -7,7 +7,7 @@ from utils import get_supabase, formatear_moneda
 def mostrar_dashboard():
     st.markdown("## Cuadro de Mando · MiCartera")
     st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Visualización interactiva de tu diversificación y evolución histórica de dividendos.</p>",
+        "<p style='color: #94A8C7; margin-top:-10px;'>Visualización interactiva de tu diversificación y evolución histórica de dividendos.</p>",
         unsafe_allow_html=True,
     )
 
@@ -68,6 +68,7 @@ def mostrar_dashboard():
                             df_pais,
                             {
                                 "background": "transparent",
+                                "height": 280,
                                 "mark": {"type": "arc", "innerRadius": 65, "cornerRadius": 4, "tooltip": True},
                                 "encoding": {
                                     "theta": {"field": "Cantidad", "type": "quantitative"},
@@ -75,7 +76,12 @@ def mostrar_dashboard():
                                         "field": "País",
                                         "type": "nominal",
                                         "scale": {"range": PALETA_TWEENVEST},
-                                        "legend": {"orient": "right", "labelColor": "#CBD5E1", "title": None},
+                                        "legend": {
+                                            "orient": "right",
+                                            "labelColor": "#E2E8F0",
+                                            "labelFontSize": 12,
+                                            "title": None,
+                                        },
                                     },
                                     "tooltip": [
                                         {"field": "País", "type": "nominal"},
@@ -86,6 +92,7 @@ def mostrar_dashboard():
                                 "config": {"view": {"stroke": "transparent"}},
                             },
                             use_container_width=True,
+                            theme=None,
                         )
 
                 with col_g2:
@@ -100,6 +107,7 @@ def mostrar_dashboard():
                             df_sect,
                             {
                                 "background": "transparent",
+                                "height": 280,
                                 "mark": {"type": "arc", "innerRadius": 65, "cornerRadius": 4, "tooltip": True},
                                 "encoding": {
                                     "theta": {"field": "Cantidad", "type": "quantitative"},
@@ -107,7 +115,12 @@ def mostrar_dashboard():
                                         "field": "Sector",
                                         "type": "nominal",
                                         "scale": {"range": PALETA_TWEENVEST},
-                                        "legend": {"orient": "right", "labelColor": "#CBD5E1", "title": None},
+                                        "legend": {
+                                            "orient": "right",
+                                            "labelColor": "#E2E8F0",
+                                            "labelFontSize": 12,
+                                            "title": None,
+                                        },
                                     },
                                     "tooltip": [
                                         {"field": "Sector", "type": "nominal"},
@@ -118,6 +131,7 @@ def mostrar_dashboard():
                                 "config": {"view": {"stroke": "transparent"}},
                             },
                             use_container_width=True,
+                            theme=None,
                         )
 
                 with st.container(border=True):
@@ -129,6 +143,7 @@ def mostrar_dashboard():
                         df_sub,
                         {
                             "background": "transparent",
+                            "height": 320,
                             "mark": {
                                 "type": "bar",
                                 "cornerRadiusTopLeft": 6,
@@ -141,17 +156,30 @@ def mostrar_dashboard():
                                     "field": "Subsector",
                                     "type": "nominal",
                                     "sort": "-y",
-                                    "axis": {"labelColor": "#94A3B8", "title": None, "labelAngle": -35},
+                                    "axis": {
+                                        "labelColor": "#CBD5E1",
+                                        "domainColor": "#1A315B",
+                                        "tickColor": "#1A315B",
+                                        "title": None,
+                                        "labelAngle": -35,
+                                    },
                                 },
                                 "y": {
                                     "field": "Empresas",
                                     "type": "quantitative",
-                                    "axis": {"labelColor": "#94A3B8", "gridColor": "#16294D", "title": None},
+                                    "axis": {
+                                        "labelColor": "#CBD5E1",
+                                        "gridColor": "#1A315B",
+                                        "domainColor": "#1A315B",
+                                        "tickColor": "#1A315B",
+                                        "title": None,
+                                    },
                                 },
                             },
                             "config": {"view": {"stroke": "transparent"}},
                         },
                         use_container_width=True,
+                        theme=None,
                     )
             else:
                 st.info("Aún no tienes empresas en tu base de datos. Ve a 'Gestor de Empresas' para añadir las primeras.")
@@ -188,19 +216,32 @@ def mostrar_dashboard():
                                 "width": 48,
                                 "cornerRadiusTopLeft": 6,
                                 "cornerRadiusTopRight": 6,
-                                "color": "#0077CC",
+                                "color": "#0088E8",
                                 "tooltip": True,
                             },
                             "encoding": {
                                 "x": {
                                     "field": "Año",
                                     "type": "ordinal",
-                                    "axis": {"labelColor": "#94A3B8", "title": None, "labelAngle": 0},
+                                    "axis": {
+                                        "labelColor": "#CBD5E1",
+                                        "domainColor": "#1A315B",
+                                        "tickColor": "#1A315B",
+                                        "title": None,
+                                        "labelAngle": 0,
+                                    },
                                 },
                                 "y": {
                                     "field": campo_y,
                                     "type": "quantitative",
-                                    "axis": {"labelColor": "#94A3B8", "gridColor": "#16294D", "title": None, "format": ",.0f"},
+                                    "axis": {
+                                        "labelColor": "#CBD5E1",
+                                        "gridColor": "#1A315B",
+                                        "domainColor": "#1A315B",
+                                        "tickColor": "#1A315B",
+                                        "title": None,
+                                        "format": ",.0f",
+                                    },
                                 },
                                 "tooltip": [
                                     {"field": "Año", "type": "ordinal"},
@@ -210,6 +251,7 @@ def mostrar_dashboard():
                             "config": {"view": {"stroke": "transparent"}},
                         },
                         use_container_width=True,
+                        theme=None,
                     )
 
                 st.subheader("Últimos Dividendos Registrados")
