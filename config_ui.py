@@ -13,7 +13,7 @@ PALETA_TWEENVEST = [
 
 
 def aplicar_tema_tweenvest():
-    """Inyecta el tema oscuro azul marino estilo Tweenvest y estiliza st.navigation (Opción A)."""
+    """Inyecta el tema oscuro azul marino estilo Tweenvest optimizado para Dark Mode y st.navigation (Opción A)."""
     st.markdown(
         """
         <style>
@@ -22,68 +22,60 @@ def aplicar_tema_tweenvest():
             :root {
                 --tw-bg-shell: #040B1A;
                 --tw-bg-main: #061024;
-                --tw-bg-card: #0A162E;
-                --tw-border: #16294D;
+                --tw-bg-card: #0B1830;
+                --tw-bg-input: #071226;
+                --tw-border: #1A315B;
                 --tw-primary: #0088E8;
-                --tw-primary-glow: rgba(0, 170, 255, 0.45);
+                --tw-primary-glow: rgba(0, 170, 255, 0.50);
                 --tw-text: #F1F5F9;
-                --tw-muted: #8FA3C2;
+                --tw-muted: #94A8C7;
             }
 
-            /* --- BASE Y TIPOGRAFÍA --- */
-            html, body, [class*="css"] {
-                font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-                color: var(--tw-text);
-            }
-
+            /* --- BASE (sin romper fuentes de iconos Material) --- */
             .stApp {
                 background-color: var(--tw-bg-main);
                 color: var(--tw-text);
+                font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
             }
 
             header[data-testid="stHeader"] {
-                background-color: var(--tw-bg-shell);
+                background-color: rgba(4, 11, 26, 0.92);
                 border-bottom: 1px solid var(--tw-border);
+                backdrop-filter: blur(8px);
             }
 
-            h1, h2, h3, h4, h5 {
-                color: #FFFFFF !important;
-                font-weight: 600 !important;
+            .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5 {
+                color: #FFFFFF;
+                font-weight: 600;
                 letter-spacing: -0.02em;
             }
 
-            p, span, label, .stMarkdown {
-                color: var(--tw-text);
-            }
-
-            /* --- BARRA LATERAL Y CABECERA DE MARCA --- */
-            [data-testid="stSidebar"] {
+            /* --- BARRA LATERAL Y MARCA --- */
+            section[data-testid="stSidebar"] {
                 background-color: var(--tw-bg-shell);
                 border-right: 1px solid var(--tw-border);
             }
 
             [data-testid="stSidebarNav"]::before {
-                content: "ING · Centro Financiero";
+                content: "●  Centro Financiero ING";
                 display: block;
-                font-size: 17px;
+                font-family: 'Inter', sans-serif;
+                font-size: 16px;
                 font-weight: 700;
                 color: #FFFFFF;
                 letter-spacing: -0.02em;
-                padding: 10px 16px 14px 16px;
+                padding: 12px 14px 14px 14px;
                 margin: 0 8px 10px 8px;
                 border-bottom: 1px solid var(--tw-border);
-                background: linear-gradient(90deg, #FF6200 0%, #FFFFFF 35%);
-                -webkit-background-clip: text;
-                -webkit-text-fill-color: transparent;
             }
 
-            /* Encabezados de sección (CUADRO DE MANDO, EXTRACTORES, AUDITORÍA) */
+            /* Encabezados de sección */
             [data-testid="stNavSectionHeader"] {
                 font-size: 11px !important;
                 font-weight: 600 !important;
                 text-transform: uppercase !important;
                 letter-spacing: 0.08em !important;
-                color: #566E94 !important;
+                color: #6B82A6 !important;
                 padding-top: 12px !important;
                 padding-bottom: 4px !important;
             }
@@ -94,18 +86,18 @@ def aplicar_tema_tweenvest():
                 margin: 2px 8px !important;
                 padding: 8px 12px !important;
                 border: 1px solid transparent !important;
-                transition: all 0.18s ease !important;
+                transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease !important;
             }
 
             [data-testid="stSidebarNavLink"] span {
-                color: #94A8C7 !important;
+                color: #9FB2CE !important;
                 font-size: 13.5px !important;
                 font-weight: 500 !important;
             }
 
             [data-testid="stSidebarNavLink"]:hover {
-                background-color: rgba(255, 255, 255, 0.05) !important;
-                border-color: rgba(255, 255, 255, 0.07) !important;
+                background-color: rgba(255, 255, 255, 0.06) !important;
+                border-color: rgba(255, 255, 255, 0.08) !important;
             }
 
             [data-testid="stSidebarNavLink"]:hover span {
@@ -114,8 +106,8 @@ def aplicar_tema_tweenvest():
 
             /* Elemento activo con resplandor azul eléctrico (Opción A) */
             [data-testid="stSidebarNavLink"][aria-current="page"] {
-                background: linear-gradient(90deg, rgba(0, 136, 232, 0.25) 0%, rgba(0, 112, 168, 0.12) 100%) !important;
-                border: 1px solid rgba(0, 170, 255, 0.65) !important;
+                background: linear-gradient(90deg, rgba(0, 136, 232, 0.28) 0%, rgba(0, 112, 168, 0.14) 100%) !important;
+                border: 1px solid rgba(0, 170, 255, 0.70) !important;
                 box-shadow: 0 0 14px rgba(0, 136, 232, 0.28), inset 0 0 10px rgba(0, 170, 255, 0.10) !important;
             }
 
@@ -144,20 +136,29 @@ def aplicar_tema_tweenvest():
                 font-weight: 500 !important;
             }
 
-            [data-testid="stMetricValue"] {
+            [data-testid="stMetricValue"] > div {
                 font-family: 'JetBrains Mono', monospace !important;
                 color: #FFFFFF !important;
-                font-size: 25px !important;
+                font-size: 24px !important;
                 font-weight: 700 !important;
             }
 
-            /* --- CONTENEDORES CON BORDE --- */
-            [data-testid="stVerticalBlockBorderWrapper"] {
-                background-color: var(--tw-bg-card) !important;
-                border: 1px solid var(--tw-border) !important;
-                border-radius: 12px !important;
-                padding: 14px !important;
-                box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+            /* --- FORMULARIOS Y EXPANDERS (sin tocar layouts genéricos) --- */
+            [data-testid="stForm"] {
+                background-color: var(--tw-bg-card);
+                border: 1px solid var(--tw-border);
+                border-radius: 12px;
+                padding: 18px;
+            }
+
+            [data-testid="stExpander"] {
+                background-color: var(--tw-bg-card);
+                border: 1px solid var(--tw-border);
+                border-radius: 10px;
+            }
+
+            [data-testid="stExpander"] summary:hover {
+                color: #FFFFFF;
             }
 
             /* --- PESTAÑAS SUPERIORES --- */
@@ -192,24 +193,27 @@ def aplicar_tema_tweenvest():
             }
 
             /* --- BOTONES --- */
-            .stButton > button[kind="primary"] {
+            .stButton > button[kind="primary"],
+            [data-testid="stFormSubmitButton"] > button[kind="primary"] {
                 background: linear-gradient(180deg, #0095FF 0%, #0077CC 100%) !important;
                 color: #FFFFFF !important;
-                border: 1px solid rgba(255, 255, 255, 0.14) !important;
+                border: 1px solid rgba(255, 255, 255, 0.16) !important;
                 border-radius: 8px !important;
                 font-weight: 600 !important;
                 padding: 0.5rem 1rem !important;
                 transition: all 0.2s ease !important;
             }
 
-            .stButton > button[kind="primary"]:hover {
+            .stButton > button[kind="primary"]:hover,
+            [data-testid="stFormSubmitButton"] > button[kind="primary"]:hover {
                 filter: brightness(1.1);
                 box-shadow: 0 0 16px rgba(0, 136, 232, 0.38);
             }
 
             .stButton > button:not([kind="primary"]),
-            .stDownloadButton > button {
-                background-color: #0D1C38 !important;
+            .stDownloadButton > button,
+            [data-testid="stFileUploader"] button {
+                background-color: #0E1F3E !important;
                 color: #E2E8F0 !important;
                 border: 1px solid var(--tw-border) !important;
                 border-radius: 8px !important;
@@ -217,17 +221,19 @@ def aplicar_tema_tweenvest():
             }
 
             .stButton > button:not([kind="primary"]):hover,
-            .stDownloadButton > button:hover {
-                background-color: #13284F !important;
+            .stDownloadButton > button:hover,
+            [data-testid="stFileUploader"] button:hover {
+                background-color: #16305E !important;
                 border-color: var(--tw-primary) !important;
                 color: #FFFFFF !important;
             }
 
-            /* --- INPUTS, UPLOADERS Y EXPANDERS --- */
-            [data-testid="stFileUploader"] section {
-                background-color: #071226 !important;
-                border: 1px dashed #244070 !important;
+            /* --- INPUTS, SELECTS, STEPPERS Y DESPLEGABLES (DARK MODE) --- */
+            [data-testid="stFileUploaderDropzone"] {
+                background-color: var(--tw-bg-input) !important;
+                border: 1px dashed #2A4B82 !important;
                 border-radius: 12px !important;
+                color: var(--tw-text) !important;
             }
 
             .stTextInput input,
@@ -235,16 +241,54 @@ def aplicar_tema_tweenvest():
             .stDateInput input,
             .stSelectbox div[data-baseweb="select"] > div,
             .stMultiSelect div[data-baseweb="select"] > div {
-                background-color: #071226 !important;
+                background-color: var(--tw-bg-input) !important;
                 color: #FFFFFF !important;
                 border: 1px solid var(--tw-border) !important;
                 border-radius: 8px !important;
             }
 
-            [data-testid="stExpander"] {
-                background-color: var(--tw-bg-card);
+            /* Botones + y - de st.number_input */
+            .stNumberInput button {
+                background-color: #0E1F3E !important;
+                color: #E2E8F0 !important;
+                border-color: var(--tw-border) !important;
+            }
+
+            .stNumberInput button:hover {
+                background-color: #16305E !important;
+                color: #FFFFFF !important;
+            }
+
+            /* Menú desplegable abierto (Selectbox / Multiselect / Datepicker) */
+            div[data-baseweb="popover"] > div,
+            ul[role="listbox"] {
+                background-color: #0B1830 !important;
+                border: 1px solid var(--tw-border) !important;
+                color: #F1F5F9 !important;
+            }
+
+            li[role="option"] {
+                color: #E2E8F0 !important;
+            }
+
+            li[role="option"]:hover,
+            li[role="option"][aria-selected="true"] {
+                background-color: rgba(0, 136, 232, 0.25) !important;
+                color: #FFFFFF !important;
+            }
+
+            /* Etiquetas de st.multiselect */
+            span[data-baseweb="tag"] {
+                background-color: rgba(0, 136, 232, 0.24) !important;
+                border: 1px solid rgba(0, 170, 255, 0.45) !important;
+                color: #FFFFFF !important;
+            }
+
+            /* --- TABLAS Y SEPARADORES --- */
+            [data-testid="stDataFrame"] {
                 border: 1px solid var(--tw-border);
                 border-radius: 10px;
+                overflow: hidden;
             }
 
             hr {
