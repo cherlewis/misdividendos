@@ -769,37 +769,50 @@ def mostrar_gestor_derechos():
                     s2.metric("Coste Total (con comisiones)", formatear_moneda(tot_coste))
                     s3.metric("Comisiones + Gastos", formatear_moneda(tot_com + tot_gastos))
 
+                # Solo 3 datos de entrada: todo lo demás se calcula automáticamente
                 c_f1, c_f2, c_f3 = st.columns(3)
                 fecha_entrega = c_f1.date_input("📅 Fecha entrega acciones (ING)", value=datetime.now().date())
-                acc_gratis = c_f2.number_input(
-                    "🆓 Acciones GRATIS (Liberadas a 0 €)",
+                der_gratis = c_f2.number_input(
+                    "🎁 Derechos gratis recibidos",
                     min_value=0,
                     value=0,
                     step=1,
-                    help="Acciones conseguidas únicamente con los derechos gratuitos de tu cartera.",
+                    help="Derechos gratuitos recibidos por las acciones que ya tenías en cartera.",
                 )
-                acc_redondeo = c_f3.number_input(
-                    "🛒 Acciones por REDONDEO / Derechos comprados",
-                    min_value=0,
-                    value=1,
+                prop_canje = c_f3.number_input(
+                    "⚖️ Proporción canje (der. por 1 acción)",
+                    min_value=1,
+                    value=20,
                     step=1,
-                    help="Acciones obtenidas gracias a los derechos comprados (asumen el coste pagado).",
+                    help="Número de derechos necesarios para conseguir 1 acción nueva.",
                 )
 
-                with st.expander("⚙️ Datos opcionales de control (proporción, derechos gratis y sobrantes)"):
-                    o1, o2, o3, o4 = st.columns(4)
-                    prop_canje = o1.number_input("Proporción canje (der./acc.)", min_value=0, value=0, step=1)
-                    der_gratis = o2.number_input("Derechos gratis recibidos", min_value=0, value=0, step=1)
-                    der_vendidos = o3.number_input("Derechos sobrantes vendidos", min_value=0, value=0, step=1)
-                    imp_venta_der = o4.number_input("Importe venta sobrantes (€)", min_value=0.0, value=0.0, step=0.01)
+                # Cálculo automático completo del canje
+                acc_gratis = der_gratis // prop_canje
+                sobrantes_gratis = der_gratis % prop_canje
+                total_derechos = der_gratis + tot_der_comp
+                total_acciones = total_derechos // prop_canje
+                acc_redondeo = total_acciones - acc_gratis
+                sobrantes_finales = total_derechos % prop_canje
 
-                    if prop_canje > 0 and (der_gratis + tot_der_comp) > 0:
-                        total_derechos_disp = der_gratis + tot_der_comp - der_vendidos
-                        acciones_teoricas = total_derechos_disp // prop_canje
-                        sobrantes = total_derechos_disp % prop_canje
-                        st.info(
-                            f"🧮 Comprobación: Con **{total_derechos_disp}** derechos netos y proporción **{prop_canje}x1**, corresponden **{acciones_teoricas} acciones** y sobran **{sobrantes} derechos**."
+                with st.container(border=True):
+                    st.markdown("**🧮 Cálculo automático del canje:**")
+                    m1, m2, m3, m4 = st.columns(4)
+                    m1.metric("Acciones Gratis (0 €)", int(acc_gratis))
+                    m2.metric("Sobrantes (de gratis)", int(sobrantes_gratis))
+                    m3.metric("Acciones por Comprados", int(acc_redondeo))
+                    m4.metric("Sobrantes Finales", int(sobrantes_finales))
+
+                    if der_gratis > 0:
+                        st.caption(
+                            f"Con **{der_gratis}** derechos gratis ({prop_canje}x1) obtienes **{acc_gratis}** acción(es) gratis y sobran **{sobrantes_gratis}** derechos. "
+                            f"Al sumar tus **{tot_der_comp}** derechos comprados (**{sobrantes_gratis + tot_der_comp}** derechos), obtienes **{acc_redondeo}** acción(es) adicionales."
                         )
+
+                    if total_acciones > 0 and sobrantes_finales == 0:
+                        st.success(f"✅ Cuadre exacto: **{total_acciones}** acción(es) nuevas en total y **0** derechos sobrantes.")
+                    elif sobrantes_finales > 0:
+                        st.info(f"ℹ️ Tras obtener **{total_acciones}** acción(es) en total, sobran **{sobrantes_finales}** derechos finales sin canjear.")
 
                 filas_preview = []
                 fecha_sql = fecha_entrega.strftime("%Y-%m-%d")
@@ -838,11 +851,23 @@ def mostrar_gestor_derechos():
                         }
                     )
 
+                if tot_coste > 0 and acc_redondeo == 0:
+                    st.warning(
+                        "⚠️ Con esta proporción de canje y derechos gratis, tus derechos comprados no llegan a completar ninguna acción adicional "
+                        "(el coste pagado no se imputaría a ninguna acción). Revisa los datos antes de cerrar."
+                    )
+
                 if filas_preview:
                     st.markdown(f"##### Vista previa exacta que se guardará en `{Tablas.COMPRA_VENTA}`:")
                     st.dataframe(pd.DataFrame(filas_preview), use_container_width=True, hide_index=True)
 
-                    if st.button(f"✅ Cerrar ampliación y registrar en {Tablas.COMPRA_VENTA}", type="primary", use_container_width=True):
+                    bloquear_cierre = tot_coste > 0 and acc_redondeo == 0
+                    if st.button(
+                        f"✅ Cerrar ampliación y registrar en {Tablas.COMPRA_VENTA}",
+                        type="primary",
+                        use_container_width=True,
+                        disabled=bloquear_cierre,
+                    ):
                         with st.spinner("Registrando acciones en Cartera y cerrando ampliación..."):
                             try:
                                 supabase.table(Tablas.COMPRA_VENTA).insert(filas_preview).execute()
@@ -859,9 +884,9 @@ def mostrar_gestor_derechos():
                                                 D.DERECHOS_GRATIS: int(der_gratis),
                                                 D.ACCIONES_GRATIS: int(acc_gratis),
                                                 D.ACCIONES_REDONDEO: int(acc_redondeo),
-                                                D.ACCIONES_OBTENIDAS: int(acc_gratis + acc_redondeo),
-                                                D.DERECHOS_VENDIDOS: int(der_vendidos),
-                                                D.IMPORTE_VENTA_DER: float(imp_venta_der),
+                                                D.ACCIONES_OBTENIDAS: int(total_acciones),
+                                                D.DERECHOS_VENDIDOS: 0,
+                                                D.IMPORTE_VENTA_DER: 0.0,
                                             }
                                         )
                                     else:
@@ -869,7 +894,7 @@ def mostrar_gestor_derechos():
                                     supabase.table(Tablas.DERECHOS).update(upd_payload).eq(D.ID, idx_id).execute()
 
                                 st.success(
-                                    f"🎉 ¡Ampliación de {emp_cerrar} cerrada! Registradas {acc_gratis + acc_redondeo} acciones bajo el ISIN `{isin_matriz_sel}`."
+                                    f"🎉 ¡Ampliación de {emp_cerrar} cerrada! Registradas {total_acciones} acciones bajo el ISIN `{isin_matriz_sel}`."
                                 )
                                 st.balloons()
                                 time.sleep(1.5)
@@ -877,7 +902,7 @@ def mostrar_gestor_derechos():
                             except Exception as e:
                                 st.error(f"❌ Error al cerrar la ampliación: {e}")
                 else:
-                    st.warning("Indica al menos 1 acción (gratis o por redondeo) para poder cerrar la ampliación.")
+                    st.warning("Con la proporción de canje y los derechos actuales no se obtiene ninguna acción todavía. Revisa los datos introducidos.")
 
     # -------------------------------------------------------------
     # PESTAÑA 3: REGISTRO MANUAL / SCRIP 100% LIBERADO
