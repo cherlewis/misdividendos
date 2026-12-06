@@ -797,11 +797,10 @@ def mostrar_gestor_derechos():
 
                 with st.container(border=True):
                     st.markdown("**🧮 Cálculo automático del canje:**")
-                    m1, m2, m3, m4 = st.columns(4)
+                    m1, m2, m3 = st.columns(3)
                     m1.metric("Acciones Gratis (0 €)", int(acc_gratis))
-                    m2.metric("Derechos sobrantes", int(sobrantes_gratis))
-                    m3.metric("Acciones Totales Obtenidas", int(total_acciones))
-                    m4.metric("Sobrantes Finales", int(sobrantes_finales))
+                    m2.metric("Acciones Totales Obtenidas", int(total_acciones))
+                    m3.metric("Derechos Sobrantes", int(sobrantes_finales))
 
                     if der_gratis > 0:
                         st.caption(
@@ -813,6 +812,7 @@ def mostrar_gestor_derechos():
                     if total_acciones > 0 and sobrantes_finales == 0:
                         st.success(f"✅ Cuadre exacto: **{total_acciones}** acción(es) nuevas en total y **0** derechos sobrantes.")
                     elif sobrantes_finales > 0:
+                        st.info(f"ℹ️ Tras obtener **{total_acciones}** acción(es) en total, sobran **{sobrantes_finales}** derechos sin canjear.")
                         st.info(f"ℹ️ Tras obtener **{total_acciones}** acción(es) en total, sobran **{sobrantes_finales}** derechos finales sin canjear.")
 
                 filas_preview = []
