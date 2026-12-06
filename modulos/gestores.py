@@ -76,21 +76,31 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
                     continue
 
                 isin_pdf = match_isin.group(1).strip().upper()
-                texto_antes = texto_unido[: match_isin.start()].strip()
-                texto_antes = re.sub(
-                    r".*\b(?:Importe total|total|divisa|Título|Valor|operación)\b\s*",
-                    "",
-                    texto_antes,
-                    flags=re.IGNORECASE,
-                ).strip()
+                texto_antes_raw = texto_unido[: match_isin.start()].strip()
+
+                # Limpiamos cabecera legal, titular y cuenta de valores (ej. "... 1465 0100 92 4204451528 Base 67 VID.D 10.26")
+                match_cuenta_base = re.search(
+                    r"(?:\b\d{4}\s+\d{4}\s+\d{2}\s+\d{10}\b(?:\s+Base)?|\bBase)\s+(.*)$",
+                    texto_antes_raw,
+                    re.IGNORECASE,
+                )
+                if match_cuenta_base:
+                    texto_antes = match_cuenta_base.group(1).strip()
+                else:
+                    texto_antes = re.sub(
+                        r".*\b(?:Importe total|total|divisa|Título|Valor|operación)\b\s*",
+                        "",
+                        texto_antes_raw,
+                        flags=re.IGNORECASE,
+                    ).strip()
 
                 titulos_str, empresa_pdf = "0", "Desconocida"
-                match_tit_emp = re.search(r"^(\d[\d\.]*)\s+(.*?)$", texto_antes)
+                match_tit_emp = re.search(r"^(\d{1,3}(?:\.\d{3})*|\d+)\s+(.*?)$", texto_antes)
                 if match_tit_emp:
                     titulos_str = match_tit_emp.group(1).strip()
                     empresa_pdf = match_tit_emp.group(2).strip()
                 else:
-                    match_emp_tit = re.search(r"^(.*?)\s+(\d[\d\.]*)$", texto_antes)
+                    match_emp_tit = re.search(r"^(.*?)\s+(\d{1,3}(?:\.\d{3})+|\d+)$", texto_antes)
                     if match_emp_tit:
                         empresa_pdf = match_emp_tit.group(1).strip()
                         titulos_str = match_emp_tit.group(2).strip()
@@ -98,8 +108,9 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
                         empresa_pdf = texto_antes
 
                 texto_despues = texto_unido[match_isin.end() :].strip()
+                # Cortamos bloque_importes justo al llegar al IBAN, fecha o bloque de detalle/orden
                 match_despues = re.search(
-                    r"^([A-Za-z0-9\.\-\(\) ]+?)\s+(Compra|Venta)\s+(.*?)(?:Detalle|Desglose|Cuenta de|1007|Fecha y hora|Tipo de orden|$)",
+                    r"^([A-Za-z0-9\.\-\(\) ]+?)\s+(Compra|Venta)\s+(.*?)(?=\b[A-Z]{2}\d{2}[A-Z0-9]{10,}\b|\b\d{2}/\d{2}/\d{4}\b|Detalle|Desglose|Cuenta de|1007|Fecha y hora|Tipo de orden|Limitada|Por lo mejor|A mercado|$)",
                     texto_despues,
                     re.IGNORECASE,
                 )
@@ -109,7 +120,6 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
 
                 tipo_op = match_despues.group(2).capitalize()
                 bloque_importes = match_despues.group(3).strip()
-                # Solo aceptamos importes seguidos de una divisa real (evita capturar "67 Tit", "67 Lim", etc.)
                 importes = re.findall(
                     r"[\d\.,]+\s*(?:EUR|EUF|EU|USD|USF|US|GBP|CHF|CAD|€|\$|£)(?![A-Za-z])",
                     bloque_importes,
@@ -140,19 +150,50 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
                     gastos_tot = round(vals[3], 2)
                     imp_total = round(vals[4], 2)
 
-                # Comprobación contable para distinguir automáticamente Importe Op. vs Precio unitario
+                num_derechos = extraer_entero_derechos(titulos_str)
+
+                # Distinguimos Precio vs Importe Op. usando primero Títulos × Precio y luego cuadre contable
                 fees_tot = round(comision_ing + gastos_tot, 2)
-                err_v0 = abs((vals[0] + signo_com * fees_tot) - imp_total)
-                err_v1 = abs((vals[1] + signo_com * fees_tot) - imp_total)
-                if err_v1 < err_v0:
+                if num_derechos > 1 and abs((num_derechos * vals[0]) - vals[1]) <= max(0.5, vals[1] * 0.02):
                     precio_unit = vals[0]
                     imp_op = round(vals[1], 2)
-                else:
+                elif num_derechos > 1 and abs((num_derechos * vals[1]) - vals[0]) <= max(0.5, vals[0] * 0.02):
                     imp_op = round(vals[0], 2)
                     precio_unit = vals[1]
+                else:
+                    err_v0 = abs((vals[0] + signo_com * fees_tot) - imp_total)
+                    err_v1 = abs((vals[1] + signo_com * fees_tot) - imp_total)
+                    if err_v1 < err_v0:
+                        precio_unit = vals[0]
+                        imp_op = round(vals[1], 2)
+                    else:
+                        imp_op = round(vals[0], 2)
+                        precio_unit = vals[1]
 
-                fechas = re.findall(r"(\d{2}/\d{2}/\d{4})", texto_unido)
-                fecha_str = fechas[1] if len(fechas) > 1 else (fechas[0] if fechas else "")
+                # Validación cruzada de títulos contra Importe Op. / Precio
+                if precio_unit > 0 and imp_op > 0:
+                    estimado = int(round(imp_op / precio_unit))
+                    if estimado > 0:
+                        err_actual = abs((num_derechos * precio_unit) - imp_op)
+                        err_estimado = abs((estimado * precio_unit) - imp_op)
+                        if num_derechos == 0 or (
+                            err_actual > max(1.0, imp_op * 0.05)
+                            and err_estimado <= max(0.5, imp_op * 0.02)
+                        ):
+                            num_derechos = estimado
+
+                # Fecha real de ejecución (primero fecha+hora dentro del cuerpo de la operación)
+                match_f_ejec = re.search(r"(\d{2}/\d{2}/\d{4})\s+\d{2}:\d{2}", texto_despues)
+                if match_f_ejec:
+                    fecha_str = match_f_ejec.group(1)
+                else:
+                    fechas_desp = re.findall(r"(\d{2}/\d{2}/\d{4})", texto_despues)
+                    if fechas_desp:
+                        fecha_str = fechas_desp[1] if len(fechas_desp) > 1 else fechas_desp[0]
+                    else:
+                        fechas = re.findall(r"(\d{2}/\d{2}/\d{4})", texto_unido)
+                        fecha_str = fechas[1] if len(fechas) > 1 else (fechas[0] if fechas else "")
+
                 try:
                     dt_fecha = datetime.strptime(fecha_str, "%d/%m/%Y")
                     fecha_sql = dt_fecha.strftime("%Y-%m-%d")
@@ -181,20 +222,6 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
                     if match_emp
                     else empresa_pdf.upper()
                 )
-                num_derechos = extraer_entero_derechos(titulos_str)
-
-                # Validación cruzada: si el ticker traía un sufijo numérico (ej. "VID.D 1026"),
-                # verificamos contra Importe Op. / Precio para corregir el nº real de derechos
-                if precio_unit > 0 and imp_op > 0:
-                    estimado = int(round(imp_op / precio_unit))
-                    if estimado > 0:
-                        err_actual = abs((num_derechos * precio_unit) - imp_op)
-                        err_estimado = abs((estimado * precio_unit) - imp_op)
-                        if num_derechos == 0 or (
-                            err_actual > max(1.0, imp_op * 0.05)
-                            and err_estimado <= max(0.5, imp_op * 0.02)
-                        ):
-                            num_derechos = estimado
 
                 debug_info.append(
                     {
@@ -203,6 +230,7 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
                         "bloque_importes": bloque_importes,
                         "importes_detectados": importes,
                         "precio_detectado": precio_unit,
+                        "fecha_detectada": fecha_sql,
                     }
                 )
 
@@ -672,7 +700,8 @@ def mostrar_gestor_derechos():
                             f"Antes del ISIN : {dbg['texto_antes']}\n"
                             f"Bloque importes: {dbg['bloque_importes']}\n"
                             f"Importes       : {dbg['importes_detectados']}\n"
-                            f"Precio unit.   : {dbg['precio_detectado']}",
+                            f"Precio unit.   : {dbg['precio_detectado']}\n"
+                            f"Fecha ejec.    : {dbg['fecha_detectada']}",
                             language="text",
                         )
 
