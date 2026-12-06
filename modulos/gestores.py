@@ -5,6 +5,7 @@ from datetime import datetime
 import pandas as pd
 import pdfplumber
 import streamlit as st
+from schema_db import Tablas, ColDerechos as D, ColCompraVenta as CV, cols
 from utils import (
     euro_a_numero,
     formatear_moneda,
@@ -19,10 +20,9 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
     archivos_fallidos = []
     archivos_no_derecho = []
 
-    # Cargamos el diccionario de empresas una sola vez para resolver ISIN matriz
     try:
         res_emp = (
-            supabase.table("Empresas")
+            supabase.table(Tablas.EMPRESAS)
             .select("ISIN, NombreING, Pais, Sector, Subsector, NombreHacienda")
             .execute()
         )
@@ -162,17 +162,17 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
                     {
                         "Guardar": tipo_op == "Compra",
                         "Operación": tipo_op,
-                        "fecha_compra_der": fecha_sql,
-                        "empresa": nombre_empresa,
-                        "isin_matriz": isin_matriz,
-                        "isin_derecho": isin_pdf,
-                        "nombre_ampliacion": f"Ampliación {nombre_empresa} {etiqueta_mes}",
-                        "num_derechos_comprados": num_derechos,
-                        "importe_operacion": imp_op,
-                        "comision": comision_ing,
-                        "gastos": gastos_tot,
-                        "coste_comprados": imp_total,
-                        "notas": f"PDF: {archivo.name}",
+                        D.FECHA_COMPRA: fecha_sql,
+                        D.EMPRESA: nombre_empresa,
+                        D.ISIN_MATRIZ: isin_matriz,
+                        D.ISIN_DERECHO: isin_pdf,
+                        D.NOMBRE_AMPLIACION: f"Ampliación {nombre_empresa} {etiqueta_mes}",
+                        D.NUM_DERECHOS: num_derechos,
+                        D.IMPORTE_OP: imp_op,
+                        D.COMISION: comision_ing,
+                        D.GASTOS: gastos_tot,
+                        D.COSTE_TOTAL: imp_total,
+                        D.NOTAS: f"PDF: {archivo.name}",
                     }
                 )
         except Exception:
@@ -202,7 +202,7 @@ def mostrar_gestor_empresas():
         st.stop()
 
     def cargar_empresas():
-        respuesta = supabase.table("Empresas").select("*").order("NombreING").execute()
+        respuesta = supabase.table(Tablas.EMPRESAS).select("*").order("NombreING").execute()
         return pd.DataFrame(respuesta.data)
 
     df_empresas = cargar_empresas()
@@ -210,7 +210,6 @@ def mostrar_gestor_empresas():
         ["➕ Añadir", "✏️ Editar", "📋 Ver Tabla", "🔄 Importar / Exportar", "🚨 Peligro"]
     )
 
-    # --- PESTAÑA 1: AÑADIR ---
     with tab1:
         st.subheader("Añadir una nueva empresa")
         with st.form("form_add", clear_on_submit=True):
@@ -243,14 +242,13 @@ def mostrar_gestor_empresas():
                         "TickerYahoo": ticker_y_add,
                         "MonedaCotizacion": moneda_add,
                     }
-                    supabase.table("Empresas").insert(nueva_empresa).execute()
+                    supabase.table(Tablas.EMPRESAS).insert(nueva_empresa).execute()
                     st.success(f"✅ ¡{nombre_add} guardada correctamente!")
                     time.sleep(1.5)
                     st.rerun()
                 else:
                     st.warning("⚠️ El Nombre en ING y el ISIN son obligatorios.")
 
-    # --- PESTAÑA 2: EDITAR ---
     with tab2:
         st.subheader("Editar datos de una empresa")
         if not df_empresas.empty:
@@ -286,14 +284,13 @@ def mostrar_gestor_empresas():
                         "TickerYahoo": ticker_y_ed,
                         "MonedaCotizacion": moneda_ed,
                     }
-                    supabase.table("Empresas").update(cambios).eq("id", str(datos_actuales["id"])).execute()
+                    supabase.table(Tablas.EMPRESAS).update(cambios).eq("id", str(datos_actuales["id"])).execute()
                     st.success(f"✅ ¡Datos de {nombre_ed} actualizados!")
                     time.sleep(1.5)
                     st.rerun()
         else:
             st.info("No hay empresas en la base de datos todavía.")
 
-    # --- PESTAÑA 3: VER TABLA Y PRECIOS EN VIVO ---
     with tab3:
         st.subheader("Base de Datos Actual")
         if not df_empresas.empty:
@@ -352,7 +349,6 @@ def mostrar_gestor_empresas():
         else:
             st.write("La base de datos está vacía.")
 
-    # --- PESTAÑA 4: IMPORTAR / EXPORTAR ---
     with tab4:
         col_imp, col_exp = st.columns(2)
         with col_exp:
@@ -407,14 +403,13 @@ def mostrar_gestor_empresas():
                                 nuevos += 1
                             registros_preparados.append(registro)
 
-                        supabase.table("Empresas").upsert(registros_preparados).execute()
+                        supabase.table(Tablas.EMPRESAS).upsert(registros_preparados).execute()
                         st.success(f"✅ ¡Proceso completado! {nuevos} nuevas empresas y {actualizados} actualizadas.")
                         time.sleep(3)
                         st.rerun()
                 except Exception as e:
                     st.error(f"❌ Error al leer o importar. Detalles: {e}")
 
-    # --- PESTAÑA 5: ZONA DE PELIGRO ---
     with tab5:
         st.subheader("⚠️ Zona de Peligro")
         st.write("Opciones destructivas para el mantenimiento de tu base de datos.")
@@ -424,7 +419,7 @@ def mostrar_gestor_empresas():
             )
             if st.button("🗑️ SÍ, BORRAR TODA LA BASE DE DATOS", type="primary"):
                 try:
-                    supabase.table("Empresas").delete().gt("id", 0).execute()
+                    supabase.table(Tablas.EMPRESAS).delete().gt("id", 0).execute()
                     st.success("✅ ¡Base de datos vaciada por completo!")
                     time.sleep(2.5)
                     st.rerun()
@@ -449,25 +444,25 @@ def mostrar_gestor_derechos():
         st.stop()
 
     try:
-        res_emp_db = supabase.table("Empresas").select("ISIN, NombreING").order("NombreING").execute()
+        res_emp_db = supabase.table(Tablas.EMPRESAS).select("ISIN, NombreING").order("NombreING").execute()
         df_emp_sel = pd.DataFrame(res_emp_db.data) if res_emp_db.data else pd.DataFrame()
     except Exception:
         df_emp_sel = pd.DataFrame()
 
     try:
-        res_der = supabase.table("GestionDerechos").select("*").order("created_at", desc=True).execute()
+        res_der = supabase.table(Tablas.DERECHOS).select("*").order(D.CREATED_AT, desc=True).execute()
         df_der = pd.DataFrame(res_der.data) if res_der.data else pd.DataFrame()
     except Exception as e:
-        st.warning("⚠️ Todavía no existe la tabla `GestionDerechos` en tu Supabase (o no se ha podido leer).")
-        st.info("Ejecuta el script SQL de creación de `GestionDerechos` en el SQL Editor de Supabase y recarga esta página.")
+        st.warning(f"⚠️ Todavía no existe la tabla `{Tablas.DERECHOS}` en tu Supabase (o alguna columna no coincide con `schema_db.py`).")
+        st.info("Revisa el script SQL o los nombres definidos en `schema_db.py` y recarga esta página.")
         st.caption(f"Detalle técnico: {e}")
         st.stop()
 
-    df_pend = df_der[df_der["estado"] == "PENDIENTE"].copy() if not df_der.empty else pd.DataFrame()
-    df_cerr = df_der[df_der["estado"] == "CERRADO"].copy() if not df_der.empty else pd.DataFrame()
+    df_pend = df_der[df_der[D.ESTADO] == "PENDIENTE"].copy() if not df_der.empty else pd.DataFrame()
+    df_cerr = df_der[df_der[D.ESTADO] == "CERRADO"].copy() if not df_der.empty else pd.DataFrame()
 
-    capital_pendiente = pd.to_numeric(df_pend["coste_comprados"], errors="coerce").sum() if not df_pend.empty else 0.0
-    acciones_scrip_tot = pd.to_numeric(df_cerr["acciones_obtenidas"], errors="coerce").sum() if not df_cerr.empty else 0
+    capital_pendiente = pd.to_numeric(df_pend[D.COSTE_TOTAL], errors="coerce").sum() if not df_pend.empty else 0.0
+    acciones_scrip_tot = pd.to_numeric(df_cerr[D.ACCIONES_OBTENIDAS], errors="coerce").sum() if not df_cerr.empty else 0
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Compras Pendientes", len(df_pend))
@@ -525,14 +520,13 @@ def mostrar_gestor_derechos():
             if extraidos:
                 df_prev = pd.DataFrame(extraidos)
 
-                # Avisamos si viene alguna Venta de derechos sobrantes
                 df_ventas_der = df_prev[df_prev["Operación"] == "Venta"]
                 if not df_ventas_der.empty:
                     st.info(
                         "💡 Has subido también PDF(s) de **Venta de derechos**. Los dejamos desmarcados por defecto; puedes consultar aquí su importe y cantidad para anotarlos como *Derechos sobrantes vendidos* al cerrar la ampliación."
                     )
 
-                st.markdown("##### 👀 Revisa los datos leídos (puedes editar `nombre_ampliacion` o `notas` si quieres):")
+                st.markdown("##### 👀 Revisa los datos leídos (puedes editar el nombre de la ampliación o notas si quieres):")
                 df_editado = st.data_editor(
                     df_prev,
                     use_container_width=True,
@@ -540,17 +534,17 @@ def mostrar_gestor_derechos():
                     column_config={
                         "Guardar": st.column_config.CheckboxColumn("Guardar", default=True),
                         "Operación": st.column_config.TextColumn("Operación", disabled=True),
-                        "fecha_compra_der": st.column_config.TextColumn("Fecha", disabled=True),
-                        "empresa": st.column_config.TextColumn("Empresa"),
-                        "isin_matriz": st.column_config.TextColumn("ISIN Matriz"),
-                        "isin_derecho": st.column_config.TextColumn("ISIN Derecho", disabled=True),
-                        "nombre_ampliacion": st.column_config.TextColumn("Nombre Ampliación"),
-                        "num_derechos_comprados": st.column_config.NumberColumn("Nº Derechos", format="%d"),
-                        "importe_operacion": st.column_config.NumberColumn("Importe Op. (€)", format="%.2f €"),
-                        "comision": st.column_config.NumberColumn("Comisión (€)", format="%.2f €"),
-                        "gastos": st.column_config.NumberColumn("Gastos (€)", format="%.2f €"),
-                        "coste_comprados": st.column_config.NumberColumn("Coste Total (€)", format="%.2f €"),
-                        "notas": st.column_config.TextColumn("Notas"),
+                        D.FECHA_COMPRA: st.column_config.TextColumn("Fecha", disabled=True),
+                        D.EMPRESA: st.column_config.TextColumn("Empresa"),
+                        D.ISIN_MATRIZ: st.column_config.TextColumn("ISIN Matriz"),
+                        D.ISIN_DERECHO: st.column_config.TextColumn("ISIN Derecho", disabled=True),
+                        D.NOMBRE_AMPLIACION: st.column_config.TextColumn("Nombre Ampliación"),
+                        D.NUM_DERECHOS: st.column_config.NumberColumn("Nº Derechos", format="%d"),
+                        D.IMPORTE_OP: st.column_config.NumberColumn("Importe Op. (€)", format="%.2f €"),
+                        D.COMISION: st.column_config.NumberColumn("Comisión (€)", format="%.2f €"),
+                        D.GASTOS: st.column_config.NumberColumn("Gastos (€)", format="%.2f €"),
+                        D.COSTE_TOTAL: st.column_config.NumberColumn("Coste Total (€)", format="%.2f €"),
+                        D.NOTAS: st.column_config.TextColumn("Notas"),
                     },
                     key="editor_pdf_derechos",
                 )
@@ -562,25 +556,25 @@ def mostrar_gestor_derechos():
                         type="primary",
                         use_container_width=True,
                     ):
-                        with st.spinner("Comprobando duplicados y guardando en GestionDerechos..."):
+                        with st.spinner(f"Comprobando duplicados y guardando en {Tablas.DERECHOS}..."):
                             try:
                                 res_ex = (
-                                    supabase.table("GestionDerechos")
-                                    .select("fecha_compra_der, isin_matriz, num_derechos_comprados, coste_comprados")
+                                    supabase.table(Tablas.DERECHOS)
+                                    .select(cols(D.FECHA_COMPRA, D.ISIN_MATRIZ, D.NUM_DERECHOS, D.COSTE_TOTAL))
                                     .execute()
                                 )
                                 firmas_ex = set()
                                 for rd in res_ex.data or []:
                                     firmas_ex.add(
-                                        f"{rd.get('fecha_compra_der')}_{rd.get('isin_matriz')}_{rd.get('num_derechos_comprados')}_{round(float(rd.get('coste_comprados') or 0), 2)}"
+                                        f"{rd.get(D.FECHA_COMPRA)}_{rd.get(D.ISIN_MATRIZ)}_{rd.get(D.NUM_DERECHOS)}_{round(float(rd.get(D.COSTE_TOTAL) or 0), 2)}"
                                     )
 
                                 registros_nuevos, omitidos = [], 0
                                 for _, r in df_marcado.iterrows():
-                                    f_sql = str(r["fecha_compra_der"]).strip()
-                                    isin_m = str(r["isin_matriz"]).strip().upper()
-                                    qty = int(r["num_derechos_comprados"])
-                                    coste = round(float(r["coste_comprados"]), 2)
+                                    f_sql = str(r[D.FECHA_COMPRA]).strip()
+                                    isin_m = str(r[D.ISIN_MATRIZ]).strip().upper()
+                                    qty = int(r[D.NUM_DERECHOS])
+                                    coste = round(float(r[D.COSTE_TOTAL]), 2)
                                     firma_act = f"{f_sql}_{isin_m}_{qty}_{coste}"
 
                                     if firma_act in firmas_ex:
@@ -588,24 +582,24 @@ def mostrar_gestor_derechos():
                                     else:
                                         registros_nuevos.append(
                                             {
-                                                "empresa": str(r["empresa"]).strip().upper(),
-                                                "isin_matriz": isin_m,
-                                                "isin_derecho": str(r["isin_derecho"]).strip().upper(),
-                                                "nombre_ampliacion": str(r["nombre_ampliacion"]).strip(),
-                                                "estado": "PENDIENTE",
-                                                "fecha_compra_der": f_sql,
-                                                "num_derechos_comprados": qty,
-                                                "importe_operacion": round(float(r["importe_operacion"]), 2),
-                                                "comision": round(float(r["comision"]), 2),
-                                                "gastos": round(float(r["gastos"]), 2),
-                                                "coste_comprados": coste,
-                                                "notas": str(r["notas"]).strip(),
+                                                D.EMPRESA: str(r[D.EMPRESA]).strip().upper(),
+                                                D.ISIN_MATRIZ: isin_m,
+                                                D.ISIN_DERECHO: str(r[D.ISIN_DERECHO]).strip().upper(),
+                                                D.NOMBRE_AMPLIACION: str(r[D.NOMBRE_AMPLIACION]).strip(),
+                                                D.ESTADO: "PENDIENTE",
+                                                D.FECHA_COMPRA: f_sql,
+                                                D.NUM_DERECHOS: qty,
+                                                D.IMPORTE_OP: round(float(r[D.IMPORTE_OP]), 2),
+                                                D.COMISION: round(float(r[D.COMISION]), 2),
+                                                D.GASTOS: round(float(r[D.GASTOS]), 2),
+                                                D.COSTE_TOTAL: coste,
+                                                D.NOTAS: str(r[D.NOTAS]).strip(),
                                             }
                                         )
                                         firmas_ex.add(firma_act)
 
                                 if registros_nuevos:
-                                    supabase.table("GestionDerechos").insert(registros_nuevos).execute()
+                                    supabase.table(Tablas.DERECHOS).insert(registros_nuevos).execute()
                                     st.success(
                                         f"✅ ¡{len(registros_nuevos)} compra(s) de derechos guardadas como PENDIENTES! (Omitidos {omitidos} duplicados)"
                                     )
@@ -616,10 +610,10 @@ def mostrar_gestor_derechos():
                                     st.rerun()
                                 else:
                                     st.info(
-                                        f"ℹ️ No se ha guardado nada. Los {omitidos} PDF(s) seleccionados ya estaban en `GestionDerechos`."
+                                        f"ℹ️ No se ha guardado nada. Los {omitidos} PDF(s) seleccionados ya estaban en `{Tablas.DERECHOS}`."
                                     )
                             except Exception as e:
-                                st.error(f"❌ Error al guardar en `GestionDerechos`: {e}")
+                                st.error(f"❌ Error al guardar en `{Tablas.DERECHOS}`: {e}")
 
     # -------------------------------------------------------------
     # PESTAÑA 2: PENDIENTES DE CANJE
@@ -634,15 +628,15 @@ def mostrar_gestor_derechos():
             cols_p = [
                 c
                 for c in [
-                    "id",
-                    "fecha_compra_der",
-                    "empresa",
-                    "isin_matriz",
-                    "nombre_ampliacion",
-                    "num_derechos_comprados",
-                    "coste_comprados",
-                    "comision",
-                    "gastos",
+                    D.ID,
+                    D.FECHA_COMPRA,
+                    D.EMPRESA,
+                    D.ISIN_MATRIZ,
+                    D.NOMBRE_AMPLIACION,
+                    D.NUM_DERECHOS,
+                    D.COSTE_TOTAL,
+                    D.COMISION,
+                    D.GASTOS,
                 ]
                 if c in df_pend.columns
             ]
@@ -652,12 +646,12 @@ def mostrar_gestor_derechos():
             st.subheader("Cerrar Ampliación y Generar Movimientos en Cartera")
             st.caption("Puedes seleccionar una o varias compras de derechos de la misma empresa si compraste en días distintos.")
 
-            empresas_pend = sorted(df_pend["empresa"].dropna().unique().tolist())
+            empresas_pend = sorted(df_pend[D.EMPRESA].dropna().unique().tolist())
             emp_cerrar = st.selectbox("🏢 Selecciona la empresa a cerrar:", empresas_pend)
-            df_pend_emp = df_pend[df_pend["empresa"] == emp_cerrar].copy()
+            df_pend_emp = df_pend[df_pend[D.EMPRESA] == emp_cerrar].copy()
 
             opciones_ids = {
-                f"ID {int(r['id'])} | {r.get('fecha_compra_der', '')} | {int(r.get('num_derechos_comprados') or 0)} der. | {formatear_moneda(float(r.get('coste_comprados') or 0))} ({r.get('nombre_ampliacion') or 'Sin nombre'})": int(r["id"])
+                f"ID {int(r[D.ID])} | {r.get(D.FECHA_COMPRA, '')} | {int(r.get(D.NUM_DERECHOS) or 0)} der. | {formatear_moneda(float(r.get(D.COSTE_TOTAL) or 0))} ({r.get(D.NOMBRE_AMPLIACION) or 'Sin nombre'})": int(r[D.ID])
                 for _, r in df_pend_emp.iterrows()
             }
 
@@ -669,14 +663,14 @@ def mostrar_gestor_derechos():
 
             if seleccion_etiquetas:
                 ids_seleccionados = [opciones_ids[lbl] for lbl in seleccion_etiquetas]
-                df_sel = df_pend_emp[df_pend_emp["id"].isin(ids_seleccionados)]
+                df_sel = df_pend_emp[df_pend_emp[D.ID].isin(ids_seleccionados)]
 
-                isin_matriz_sel = str(df_sel.iloc[0]["isin_matriz"]).strip().upper()
-                tot_der_comp = int(pd.to_numeric(df_sel["num_derechos_comprados"], errors="coerce").fillna(0).sum())
-                tot_imp_op = round(float(pd.to_numeric(df_sel["importe_operacion"], errors="coerce").fillna(0).sum()), 2)
-                tot_com = round(float(pd.to_numeric(df_sel["comision"], errors="coerce").fillna(0).sum()), 2)
-                tot_gastos = round(float(pd.to_numeric(df_sel["gastos"], errors="coerce").fillna(0).sum()), 2)
-                tot_coste = round(float(pd.to_numeric(df_sel["coste_comprados"], errors="coerce").fillna(0).sum()), 2)
+                isin_matriz_sel = str(df_sel.iloc[0][D.ISIN_MATRIZ]).strip().upper()
+                tot_der_comp = int(pd.to_numeric(df_sel[D.NUM_DERECHOS], errors="coerce").fillna(0).sum())
+                tot_imp_op = round(float(pd.to_numeric(df_sel[D.IMPORTE_OP], errors="coerce").fillna(0).sum()), 2)
+                tot_com = round(float(pd.to_numeric(df_sel[D.COMISION], errors="coerce").fillna(0).sum()), 2)
+                tot_gastos = round(float(pd.to_numeric(df_sel[D.GASTOS], errors="coerce").fillna(0).sum()), 2)
+                tot_coste = round(float(pd.to_numeric(df_sel[D.COSTE_TOTAL], errors="coerce").fillna(0).sum()), 2)
 
                 with st.container(border=True):
                     st.markdown(f"**Resumen consolidado para `{emp_cerrar}` (`{isin_matriz_sel}`):**")
@@ -722,17 +716,17 @@ def mostrar_gestor_derechos():
                 if acc_gratis > 0:
                     filas_preview.append(
                         {
-                            "ISIN": isin_matriz_sel,
-                            "Titulos": float(acc_gratis),
-                            "TipoOperacion": "Suscripción Liberada (Scrip)",
-                            "Precio": 0.0,
-                            "ImporteOperacion": 0.0,
-                            "Comision": 0.0,
-                            "Gastos": 0.0,
-                            "TotalComision": 0.0,
-                            "ImporteTotal": 0.0,
-                            "FechaEjecucion": fecha_sql,
-                            "ComisionCambioDivisa": 0.0,
+                            CV.ISIN: isin_matriz_sel,
+                            CV.TITULOS: float(acc_gratis),
+                            CV.TIPO_OPERACION: "Suscripción Liberada (Scrip)",
+                            CV.PRECIO: 0.0,
+                            CV.IMPORTE_OP: 0.0,
+                            CV.COMISION: 0.0,
+                            CV.GASTOS: 0.0,
+                            CV.TOTAL_COMISION: 0.0,
+                            CV.IMPORTE_TOTAL: 0.0,
+                            CV.FECHA_EJECUCION: fecha_sql,
+                            CV.COMISION_CAMBIO: 0.0,
                         }
                     )
                 if acc_redondeo > 0:
@@ -740,49 +734,49 @@ def mostrar_gestor_derechos():
                     imp_op_final = tot_imp_op if tot_imp_op > 0 else round(tot_coste - tot_com - tot_gastos, 2)
                     filas_preview.append(
                         {
-                            "ISIN": isin_matriz_sel,
-                            "Titulos": float(acc_redondeo),
-                            "TipoOperacion": "Compra (Derechos Scrip)",
-                            "Precio": precio_unit,
-                            "ImporteOperacion": round(imp_op_final, 2),
-                            "Comision": tot_com,
-                            "Gastos": tot_gastos,
-                            "TotalComision": round(tot_com + tot_gastos, 2),
-                            "ImporteTotal": tot_coste,
-                            "FechaEjecucion": fecha_sql,
-                            "ComisionCambioDivisa": 0.0,
+                            CV.ISIN: isin_matriz_sel,
+                            CV.TITULOS: float(acc_redondeo),
+                            CV.TIPO_OPERACION: "Compra (Derechos Scrip)",
+                            CV.PRECIO: precio_unit,
+                            CV.IMPORTE_OP: round(imp_op_final, 2),
+                            CV.COMISION: tot_com,
+                            CV.GASTOS: tot_gastos,
+                            CV.TOTAL_COMISION: round(tot_com + tot_gastos, 2),
+                            CV.IMPORTE_TOTAL: tot_coste,
+                            CV.FECHA_EJECUCION: fecha_sql,
+                            CV.COMISION_CAMBIO: 0.0,
                         }
                     )
 
                 if filas_preview:
-                    st.markdown("##### Vista previa exacta que se guardará en `MovimientosCompraVenta`:")
+                    st.markdown(f"##### Vista previa exacta que se guardará en `{Tablas.COMPRA_VENTA}`:")
                     st.dataframe(pd.DataFrame(filas_preview), use_container_width=True, hide_index=True)
 
-                    if st.button("✅ Cerrar ampliación y registrar en MovimientosCompraVenta", type="primary", use_container_width=True):
+                    if st.button(f"✅ Cerrar ampliación y registrar en {Tablas.COMPRA_VENTA}", type="primary", use_container_width=True):
                         with st.spinner("Registrando acciones en Cartera y cerrando ampliación..."):
                             try:
-                                supabase.table("MovimientosCompraVenta").insert(filas_preview).execute()
+                                supabase.table(Tablas.COMPRA_VENTA).insert(filas_preview).execute()
                                 primer_id = ids_seleccionados[0]
                                 for idx_id in ids_seleccionados:
                                     upd_payload = {
-                                        "estado": "CERRADO",
-                                        "fecha_entrega": fecha_sql,
-                                        "proporcion_canje": int(prop_canje),
+                                        D.ESTADO: "CERRADO",
+                                        D.FECHA_ENTREGA: fecha_sql,
+                                        D.PROPORCION_CANJE: int(prop_canje),
                                     }
                                     if idx_id == primer_id:
                                         upd_payload.update(
                                             {
-                                                "derechos_gratis": int(der_gratis),
-                                                "acciones_gratis": int(acc_gratis),
-                                                "acciones_redondeo": int(acc_redondeo),
-                                                "acciones_obtenidas": int(acc_gratis + acc_redondeo),
-                                                "derechos_vendidos": int(der_vendidos),
-                                                "importe_venta_der": float(imp_venta_der),
+                                                D.DERECHOS_GRATIS: int(der_gratis),
+                                                D.ACCIONES_GRATIS: int(acc_gratis),
+                                                D.ACCIONES_REDONDEO: int(acc_redondeo),
+                                                D.ACCIONES_OBTENIDAS: int(acc_gratis + acc_redondeo),
+                                                D.DERECHOS_VENDIDOS: int(der_vendidos),
+                                                D.IMPORTE_VENTA_DER: float(imp_venta_der),
                                             }
                                         )
                                     else:
-                                        upd_payload.update({"notas": f"Consolidado en cierre con ID {primer_id}"})
-                                    supabase.table("GestionDerechos").update(upd_payload).eq("id", idx_id).execute()
+                                        upd_payload.update({D.NOTAS: f"Consolidado en cierre con ID {primer_id}"})
+                                    supabase.table(Tablas.DERECHOS).update(upd_payload).eq(D.ID, idx_id).execute()
 
                                 st.success(
                                     f"🎉 ¡Ampliación de {emp_cerrar} cerrada! Registradas {acc_gratis + acc_redondeo} acciones bajo el ISIN `{isin_matriz_sel}`."
@@ -844,20 +838,20 @@ def mostrar_gestor_derechos():
                 if st.form_submit_button("💾 Guardar en Bandeja Pendiente", type="primary"):
                     nom_sel, isin_sel = mapa_emp_opciones[sel_emp]
                     coste_tot_m = round(imp_op_m + com_m + gastos_m, 2)
-                    supabase.table("GestionDerechos").insert(
+                    supabase.table(Tablas.DERECHOS).insert(
                         {
-                            "empresa": nom_sel,
-                            "isin_matriz": isin_sel,
-                            "isin_derecho": isin_der_m.strip().upper(),
-                            "nombre_ampliacion": ampliacion_m.strip(),
-                            "estado": "PENDIENTE",
-                            "fecha_compra_der": fecha_c.strftime("%Y-%m-%d"),
-                            "num_derechos_comprados": int(der_comp_m),
-                            "importe_operacion": round(float(imp_op_m), 2),
-                            "comision": round(float(com_m), 2),
-                            "gastos": round(float(gastos_m), 2),
-                            "coste_comprados": coste_tot_m,
-                            "notas": notas_m.strip(),
+                            D.EMPRESA: nom_sel,
+                            D.ISIN_MATRIZ: isin_sel,
+                            D.ISIN_DERECHO: isin_der_m.strip().upper(),
+                            D.NOMBRE_AMPLIACION: ampliacion_m.strip(),
+                            D.ESTADO: "PENDIENTE",
+                            D.FECHA_COMPRA: fecha_c.strftime("%Y-%m-%d"),
+                            D.NUM_DERECHOS: int(der_comp_m),
+                            D.IMPORTE_OP: round(float(imp_op_m), 2),
+                            D.COMISION: round(float(com_m), 2),
+                            D.GASTOS: round(float(gastos_m), 2),
+                            D.COSTE_TOTAL: coste_tot_m,
+                            D.NOTAS: notas_m.strip(),
                         }
                     ).execute()
                     st.success(f"✅ Compra de {der_comp_m} derechos de {nom_sel} guardada como PENDIENTE.")
@@ -879,41 +873,41 @@ def mostrar_gestor_derechos():
                     nom_sel, isin_sel = mapa_emp_opciones[sel_emp_g]
                     f_sql = fecha_ent_g.strftime("%Y-%m-%d")
 
-                    supabase.table("MovimientosCompraVenta").insert(
+                    supabase.table(Tablas.COMPRA_VENTA).insert(
                         {
-                            "ISIN": isin_sel,
-                            "Titulos": float(acc_g),
-                            "TipoOperacion": "Suscripción Liberada (Scrip)",
-                            "Precio": 0.0,
-                            "ImporteOperacion": 0.0,
-                            "Comision": 0.0,
-                            "Gastos": 0.0,
-                            "TotalComision": 0.0,
-                            "ImporteTotal": 0.0,
-                            "FechaEjecucion": f_sql,
-                            "ComisionCambioDivisa": 0.0,
+                            CV.ISIN: isin_sel,
+                            CV.TITULOS: float(acc_g),
+                            CV.TIPO_OPERACION: "Suscripción Liberada (Scrip)",
+                            CV.PRECIO: 0.0,
+                            CV.IMPORTE_OP: 0.0,
+                            CV.COMISION: 0.0,
+                            CV.GASTOS: 0.0,
+                            CV.TOTAL_COMISION: 0.0,
+                            CV.IMPORTE_TOTAL: 0.0,
+                            CV.FECHA_EJECUCION: f_sql,
+                            CV.COMISION_CAMBIO: 0.0,
                         }
                     ).execute()
 
-                    supabase.table("GestionDerechos").insert(
+                    supabase.table(Tablas.DERECHOS).insert(
                         {
-                            "empresa": nom_sel,
-                            "isin_matriz": isin_sel,
-                            "nombre_ampliacion": ampliacion_g.strip(),
-                            "estado": "CERRADO",
-                            "proporcion_canje": int(prop_g),
-                            "derechos_gratis": int(der_g),
-                            "num_derechos_comprados": 0,
-                            "coste_comprados": 0.0,
-                            "acciones_gratis": int(acc_g),
-                            "acciones_redondeo": 0,
-                            "acciones_obtenidas": int(acc_g),
-                            "fecha_entrega": f_sql,
-                            "notas": "Scrip 100% liberado sin compra de derechos",
+                            D.EMPRESA: nom_sel,
+                            D.ISIN_MATRIZ: isin_sel,
+                            D.NOMBRE_AMPLIACION: ampliacion_g.strip(),
+                            D.ESTADO: "CERRADO",
+                            D.PROPORCION_CANJE: int(prop_g),
+                            D.DERECHOS_GRATIS: int(der_g),
+                            D.NUM_DERECHOS: 0,
+                            D.COSTE_TOTAL: 0.0,
+                            D.ACCIONES_GRATIS: int(acc_g),
+                            D.ACCIONES_REDONDEO: 0,
+                            D.ACCIONES_OBTENIDAS: int(acc_g),
+                            D.FECHA_ENTREGA: f_sql,
+                            D.NOTAS: "Scrip 100% liberado sin compra de derechos",
                         }
                     ).execute()
 
-                    st.success(f"🎉 ¡{acc_g} acciones liberadas de {nom_sel} añadidas a `MovimientosCompraVenta` a 0,00 €!")
+                    st.success(f"🎉 ¡{acc_g} acciones liberadas de {nom_sel} añadidas a `{Tablas.COMPRA_VENTA}` a 0,00 €!")
                     st.balloons()
                     time.sleep(1.2)
                     st.rerun()
@@ -923,42 +917,42 @@ def mostrar_gestor_derechos():
     # -------------------------------------------------------------
     with tab_hist:
         if df_der.empty:
-            st.info("Todavía no hay historial en `GestionDerechos`.")
+            st.info(f"Todavía no hay historial en `{Tablas.DERECHOS}`.")
         else:
             filtro_est = st.selectbox("Filtrar por estado:", ["Todos", "PENDIENTE", "CERRADO"])
-            df_h = df_der if filtro_est == "Todos" else df_der[df_der["estado"] == filtro_est]
+            df_h = df_der if filtro_est == "Todos" else df_der[df_der[D.ESTADO] == filtro_est]
             cols_h = [
                 c
                 for c in [
-                    "id",
-                    "estado",
-                    "empresa",
-                    "isin_matriz",
-                    "nombre_ampliacion",
-                    "fecha_compra_der",
-                    "num_derechos_comprados",
-                    "coste_comprados",
-                    "acciones_gratis",
-                    "acciones_redondeo",
-                    "acciones_obtenidas",
-                    "fecha_entrega",
-                    "notas",
+                    D.ID,
+                    D.ESTADO,
+                    D.EMPRESA,
+                    D.ISIN_MATRIZ,
+                    D.NOMBRE_AMPLIACION,
+                    D.FECHA_COMPRA,
+                    D.NUM_DERECHOS,
+                    D.COSTE_TOTAL,
+                    D.ACCIONES_GRATIS,
+                    D.ACCIONES_REDONDEO,
+                    D.ACCIONES_OBTENIDAS,
+                    D.FECHA_ENTREGA,
+                    D.NOTAS,
                 ]
                 if c in df_h.columns
             ]
             st.dataframe(df_h[cols_h], use_container_width=True, hide_index=True)
 
             st.markdown("---")
-            with st.expander("🗑️ Eliminar un registro erróneo de GestionDerechos"):
-                st.caption("Si borras un registro ya CERRADO aquí, recuerda revisar también `MovimientosCompraVenta`.")
+            with st.expander(f"🗑️ Eliminar un registro erróneo de {Tablas.DERECHOS}"):
+                st.caption(f"Si borras un registro ya CERRADO aquí, recuerda revisar también `{Tablas.COMPRA_VENTA}`.")
                 opts_del = [
-                    f"ID {int(r['id'])} | {r['estado']} | {r['empresa']} | {r.get('nombre_ampliacion') or ''} | {formatear_moneda(float(r.get('coste_comprados') or 0))}"
+                    f"ID {int(r[D.ID])} | {r[D.ESTADO]} | {r[D.EMPRESA]} | {r.get(D.NOMBRE_AMPLIACION) or ''} | {formatear_moneda(float(r.get(D.COSTE_TOTAL) or 0))}"
                     for _, r in df_der.iterrows()
                 ]
                 sel_del_d = st.selectbox("Selecciona registro a eliminar:", opts_del)
                 if st.button("❌ Borrar registro de derechos"):
                     id_borrar = int(sel_del_d.split(" | ")[0].replace("ID ", ""))
-                    supabase.table("GestionDerechos").delete().eq("id", id_borrar).execute()
+                    supabase.table(Tablas.DERECHOS).delete().eq(D.ID, id_borrar).execute()
                     st.success("🗑️ Registro eliminado.")
                     time.sleep(1)
                     st.rerun()
@@ -976,7 +970,7 @@ def mostrar_gestor_manual():
 
     try:
         supabase = get_supabase()
-        res_all = supabase.table("MovimientosDividendos").select("ejercicio_fiscal").execute()
+        res_all = supabase.table(Tablas.DIVIDENDOS).select("ejercicio_fiscal").execute()
 
         if res_all.data:
             años_disponibles = sorted(
@@ -989,7 +983,7 @@ def mostrar_gestor_manual():
         col_f1, _ = st.columns([1, 2])
         año_seleccionado = col_f1.selectbox("📅 Filtrar por Año Fiscal:", ["Todos"] + años_disponibles)
 
-        query = supabase.table("MovimientosDividendos").select("*").order("fecha", desc=True)
+        query = supabase.table(Tablas.DIVIDENDOS).select("*").order("fecha", desc=True)
         if año_seleccionado != "Todos":
             query = query.eq("ejercicio_fiscal", año_seleccionado)
 
@@ -1053,7 +1047,7 @@ def mostrar_gestor_manual():
                 f_neto = col2.number_input("💶 Importe Neto (€)", step=0.01, format="%.2f")
 
                 if st.form_submit_button("Guardar Nuevo Movimiento", type="primary"):
-                    supabase.table("MovimientosDividendos").insert(
+                    supabase.table(Tablas.DIVIDENDOS).insert(
                         {
                             "fecha": f_fecha.strftime("%Y-%m-%d"),
                             "empresa": f_empresa.strip().upper(),
@@ -1099,7 +1093,7 @@ def mostrar_gestor_manual():
                         e_neto = c2.number_input("💶 Neto (€)", value=float(fila.get("neto_ing", 0.0)), step=0.01, format="%.2f")
 
                         if st.form_submit_button("💾 Guardar Cambios", type="primary"):
-                            supabase.table("MovimientosDividendos").update(
+                            supabase.table(Tablas.DIVIDENDOS).update(
                                 {
                                     "fecha": e_fecha.strftime("%Y-%m-%d"),
                                     "empresa": e_empresa.strip().upper(),
@@ -1128,7 +1122,7 @@ def mostrar_gestor_manual():
 
                 if st.button("❌ Eliminar Registro"):
                     id_del = int(sel_del.split(" | ")[0].replace("ID: ", ""))
-                    supabase.table("MovimientosDividendos").delete().eq("id", id_del).execute()
+                    supabase.table(Tablas.DIVIDENDOS).delete().eq("id", id_del).execute()
                     st.success("🗑️ Eliminado.")
                     time.sleep(1)
                     st.rerun()
@@ -1137,9 +1131,9 @@ def mostrar_gestor_manual():
                 st.markdown("### 🚨 Peligro: Borrado Masivo")
                 if st.button(f"🔥 BORRAR TODO EL AÑO {año_seleccionado}", type="primary"):
                     if año_seleccionado == "Todos":
-                        supabase.table("MovimientosDividendos").delete().neq("id", -1).execute()
+                        supabase.table(Tablas.DIVIDENDOS).delete().neq("id", -1).execute()
                     else:
-                        supabase.table("MovimientosDividendos").delete().eq("ejercicio_fiscal", año_seleccionado).execute()
+                        supabase.table(Tablas.DIVIDENDOS).delete().eq("ejercicio_fiscal", año_seleccionado).execute()
                     st.success("💥 Limpieza completada.")
                     time.sleep(1)
                     st.rerun()
