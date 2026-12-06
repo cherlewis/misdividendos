@@ -799,14 +799,15 @@ def mostrar_gestor_derechos():
                     st.markdown("**🧮 Cálculo automático del canje:**")
                     m1, m2, m3, m4 = st.columns(4)
                     m1.metric("Acciones Gratis (0 €)", int(acc_gratis))
-                    m2.metric("Sobrantes (de gratis)", int(sobrantes_gratis))
-                    m3.metric("Acciones por Comprados", int(acc_redondeo))
+                    m2.metric("Derechos sobrantes", int(sobrantes_gratis))
+                    m3.metric("Acciones Totales Obtenidas", int(total_acciones))
                     m4.metric("Sobrantes Finales", int(sobrantes_finales))
 
                     if der_gratis > 0:
                         st.caption(
                             f"Con **{der_gratis}** derechos gratis ({prop_canje}x1) obtienes **{acc_gratis}** acción(es) gratis y sobran **{sobrantes_gratis}** derechos. "
-                            f"Al sumar tus **{tot_der_comp}** derechos comprados (**{sobrantes_gratis + tot_der_comp}** derechos), obtienes **{acc_redondeo}** acción(es) adicionales."
+                            f"Al sumar tus **{tot_der_comp}** derechos comprados (**{sobrantes_gratis + tot_der_comp}** derechos), obtienes **{acc_redondeo}** acción(es) adicionales, "
+                            f"lo que hace un total de **{total_acciones}** acción(es) ({acc_redondeo} + {acc_gratis})."
                         )
 
                     if total_acciones > 0 and sobrantes_finales == 0:
