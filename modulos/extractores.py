@@ -400,28 +400,37 @@ def mostrar_compras_ventas():
                             match_isin = re.search(r"([A-Z]{2}[A-Z0-9]{10})", texto_unido)
                             if match_isin:
                                 isin = match_isin.group(1).strip()
-                                texto_antes = texto_unido[: match_isin.start()].strip()
-                                texto_antes = re.sub(
-                                    r".*\b(?:Importe total|total|divisa|Título|Valor|operación)\b\s*",
-                                    "",
-                                    texto_antes,
-                                    flags=re.IGNORECASE,
-                                ).strip()
+                                texto_antes_raw = texto_unido[: match_isin.start()].strip()
+
+                                match_cuenta_base = re.search(
+                                    r"(?:\b\d{4}\s+\d{4}\s+\d{2}\s+\d{10}\b(?:\s+Base)?|\bBase)\s+(.*)$",
+                                    texto_antes_raw,
+                                    re.IGNORECASE,
+                                )
+                                if match_cuenta_base:
+                                    texto_antes = match_cuenta_base.group(1).strip()
+                                else:
+                                    texto_antes = re.sub(
+                                        r".*\b(?:Importe total|total|divisa|Título|Valor|operación)\b\s*",
+                                        "",
+                                        texto_antes_raw,
+                                        flags=re.IGNORECASE,
+                                    ).strip()
 
                                 titulos, empresa = "0", "Desconocida"
-                                match_emp_tit = re.search(r"^(.*?)\s+(\d[\d\.]*)$", texto_antes)
-                                if match_emp_tit:
-                                    empresa, titulos = match_emp_tit.group(1).strip(), match_emp_tit.group(2).strip()
+                                match_tit_emp = re.search(r"^(\d{1,3}(?:\.\d{3})*|\d+)\s+(.*?)$", texto_antes)
+                                if match_tit_emp:
+                                    titulos, empresa = match_tit_emp.group(1).strip(), match_tit_emp.group(2).strip()
                                 else:
-                                    match_tit_emp = re.search(r"^(\d[\d\.]*)\s+(.*?)$", texto_antes)
-                                    if match_tit_emp:
-                                        titulos, empresa = match_tit_emp.group(1).strip(), match_tit_emp.group(2).strip()
+                                    match_emp_tit = re.search(r"^(.*?)\s+(\d{1,3}(?:\.\d{3})+|\d+)$", texto_antes)
+                                    if match_emp_tit:
+                                        empresa, titulos = match_emp_tit.group(1).strip(), match_emp_tit.group(2).strip()
                                     else:
                                         empresa = texto_antes
 
                                 texto_despues = texto_unido[match_isin.end() :].strip()
                                 match_despues = re.search(
-                                    r"^([A-Za-z0-9\.\-\(\) ]+?)\s+(Compra|Venta)\s+(.*?)(?:Detalle|Cuenta de|1007|Fecha y hora|$)",
+                                    r"^([A-Za-z0-9\.\-\(\) ]+?)\s+(Compra|Venta)\s+(.*?)(?=\b[A-Z]{2}\d{2}[A-Z0-9]{10,}\b|\b\d{2}/\d{2}/\d{4}\b|Detalle|Desglose|Cuenta de|1007|Fecha y hora|Tipo de orden|Limitada|Por lo mejor|A mercado|$)",
                                     texto_despues,
                                     re.IGNORECASE,
                                 )
@@ -430,11 +439,15 @@ def mostrar_compras_ventas():
                                     mercado = match_despues.group(1).strip()
                                     tipo_op = match_despues.group(2).capitalize()
                                     bloque_importes = match_despues.group(3).strip()
-                                    importes = re.findall(r"[\d\.,]+\s*[A-Za-z]{2,3}", bloque_importes)
+                                    importes = re.findall(
+                                        r"[\d\.,]+\s*(?:EUR|EUF|EU|USD|USF|US|GBP|CHF|CAD|€|\$|£)(?![A-Za-z])",
+                                        bloque_importes,
+                                        re.IGNORECASE,
+                                    )
 
                                     if len(importes) >= 6:
-                                        importe_op = fix_currency(importes[0])
-                                        precio = fix_currency(importes[1])
+                                        vals = [euro_a_numero(fix_currency(x)) for x in importes]
+                                        signo_com = 1 if tipo_op == "Compra" else -1
                                         comision_ing = fix_currency(importes[2])
                                         gastos_bolsa = fix_currency(importes[3])
                                         impuestos = fix_currency(importes[4])
@@ -442,14 +455,55 @@ def mostrar_compras_ventas():
                                         if len(importes) >= 7:
                                             comision_cambio = fix_currency(importes[5])
                                             importe_total = fix_currency(importes[6])
+                                            fees_tot = vals[2] + vals[3] + vals[4] + vals[5]
+                                            tot_num = vals[6]
                                         else:
                                             comision_cambio = "0,00 EUR"
                                             importe_total = fix_currency(importes[5])
+                                            fees_tot = vals[2] + vals[3] + vals[4]
+                                            tot_num = vals[5]
 
-                                        fechas = re.findall(r"(\d{2}/\d{2}/\d{4})", texto_unido)
-                                        fecha_ejecucion = (
-                                            fechas[1] if len(fechas) > 1 else (fechas[0] if fechas else "No encontrada")
-                                        )
+                                        t_num = int(re.sub(r"[^\d]", "", str(titulos).split(",")[0]) or 0)
+                                        if t_num > 1 and abs((t_num * vals[0]) - vals[1]) <= max(0.5, vals[1] * 0.02):
+                                            precio = fix_currency(importes[0])
+                                            importe_op = fix_currency(importes[1])
+                                        elif t_num > 1 and abs((t_num * vals[1]) - vals[0]) <= max(0.5, vals[0] * 0.02):
+                                            importe_op = fix_currency(importes[0])
+                                            precio = fix_currency(importes[1])
+                                        elif abs((vals[1] + signo_com * fees_tot) - tot_num) < abs((vals[0] + signo_com * fees_tot) - tot_num):
+                                            precio = fix_currency(importes[0])
+                                            importe_op = fix_currency(importes[1])
+                                        else:
+                                            importe_op = fix_currency(importes[0])
+                                            precio = fix_currency(importes[1])
+
+                                        # Validación de títulos contra Importe Op. / Precio
+                                        p_num = euro_a_numero(precio)
+                                        op_num = euro_a_numero(importe_op)
+                                        if p_num > 0 and op_num > 0:
+                                            est = int(round(op_num / p_num))
+                                            if est > 0 and (
+                                                t_num == 0
+                                                or (
+                                                    abs(t_num * p_num - op_num) > max(1.0, op_num * 0.05)
+                                                    and abs(est * p_num - op_num) <= max(0.5, op_num * 0.02)
+                                                )
+                                            ):
+                                                titulos = str(est)
+
+                                        match_f_ejec = re.search(r"(\d{2}/\d{2}/\d{4})\s+\d{2}:\d{2}", texto_despues)
+                                        if match_f_ejec:
+                                            fecha_ejecucion = match_f_ejec.group(1)
+                                        else:
+                                            fechas_desp = re.findall(r"(\d{2}/\d{2}/\d{4})", texto_despues)
+                                            if fechas_desp:
+                                                fecha_ejecucion = fechas_desp[1] if len(fechas_desp) > 1 else fechas_desp[0]
+                                            else:
+                                                fechas = re.findall(r"(\d{2}/\d{2}/\d{4})", texto_unido)
+                                                fecha_ejecucion = (
+                                                    fechas[1] if len(fechas) > 1 else (fechas[0] if fechas else "No encontrada")
+                                                )
+
                                         match_tipo_orden = re.search(
                                             r"\b(Limitada|Por lo mejor|A mercado)\b", texto_unido, re.IGNORECASE
                                         )
