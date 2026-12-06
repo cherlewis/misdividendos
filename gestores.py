@@ -1,8 +1,188 @@
+import gc
+import re
 import time
 from datetime import datetime
 import pandas as pd
+import pdfplumber
 import streamlit as st
-from utils import get_supabase, formatear_moneda
+from utils import (
+    euro_a_numero,
+    formatear_moneda,
+    get_supabase,
+    resolver_matriz_operacion,
+)
+
+
+def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
+    """Lee PDFs de operaciones de ING y extrae compras/ventas de derechos resueltas al ISIN matriz."""
+    datos_extraidos = []
+    archivos_fallidos = []
+    archivos_no_derecho = []
+
+    # Cargamos el diccionario de empresas una sola vez para resolver ISIN matriz
+    try:
+        res_emp = (
+            supabase.table("Empresas")
+            .select("ISIN, NombreING, Pais, Sector, Subsector, NombreHacienda")
+            .execute()
+        )
+        df_db = pd.DataFrame(res_emp.data) if res_emp.data else pd.DataFrame()
+        if not df_db.empty:
+            df_db_limpio = df_db.dropna(subset=["ISIN"]).drop_duplicates(subset=["ISIN"])
+            db_isin = {
+                str(k).strip().upper(): v
+                for k, v in df_db_limpio.set_index("ISIN").to_dict("index").items()
+            }
+            db_nombre = {
+                str(row["NombreING"]).strip().upper(): row.to_dict()
+                for _, row in df_db.iterrows()
+            }
+        else:
+            db_isin, db_nombre = {}, {}
+    except Exception:
+        db_isin, db_nombre = {}, {}
+
+    def fix_currency(val):
+        if not val:
+            return "0,00 EUR"
+        val = val.strip().upper()
+        val = re.sub(r"EUF|EU(?!\w)", "EUR", val)
+        val = re.sub(r"USF|US(?!\w)", "USD", val)
+        return val
+
+    def extraer_entero_derechos(txt_num):
+        solo_entero = str(txt_num).split(",")[0]
+        digitos = re.sub(r"[^\d]", "", solo_entero)
+        return int(digitos) if digitos else 0
+
+    total = len(archivos_pdf)
+    barra = st.progress(0)
+    estado_txt = st.empty()
+
+    for i, archivo in enumerate(archivos_pdf):
+        estado_txt.text(f"⏳ Leyendo PDF ({i + 1}/{total}): {archivo.name}...")
+        try:
+            with pdfplumber.open(archivo) as pdf:
+                texto = pdf.pages[0].extract_text(layout=True) or pdf.pages[0].extract_text()
+                if not texto:
+                    archivos_fallidos.append(archivo.name)
+                    continue
+
+                texto_unido = re.sub(r"\s+", " ", texto)
+                match_isin = re.search(r"([A-Z]{2}[A-Z0-9]{10})", texto_unido)
+                if not match_isin:
+                    archivos_fallidos.append(archivo.name)
+                    continue
+
+                isin_pdf = match_isin.group(1).strip().upper()
+                texto_antes = texto_unido[: match_isin.start()].strip()
+                texto_antes = re.sub(
+                    r".*\b(?:Importe total|total|divisa|Título|Valor|operación)\b\s*",
+                    "",
+                    texto_antes,
+                    flags=re.IGNORECASE,
+                ).strip()
+
+                titulos_str, empresa_pdf = "0", "Desconocida"
+                match_emp_tit = re.search(r"^(.*?)\s+(\d[\d\.]*)$", texto_antes)
+                if match_emp_tit:
+                    empresa_pdf = match_emp_tit.group(1).strip()
+                    titulos_str = match_emp_tit.group(2).strip()
+                else:
+                    match_tit_emp = re.search(r"^(\d[\d\.]*)\s+(.*?)$", texto_antes)
+                    if match_tit_emp:
+                        titulos_str = match_tit_emp.group(1).strip()
+                        empresa_pdf = match_tit_emp.group(2).strip()
+                    else:
+                        empresa_pdf = texto_antes
+
+                texto_despues = texto_unido[match_isin.end() :].strip()
+                match_despues = re.search(
+                    r"^([A-Za-z0-9\.\-\(\) ]+?)\s+(Compra|Venta)\s+(.*?)(?:Detalle|Cuenta de|1007|Fecha y hora|$)",
+                    texto_despues,
+                    re.IGNORECASE,
+                )
+                if not match_despues:
+                    archivos_fallidos.append(archivo.name)
+                    continue
+
+                tipo_op = match_despues.group(2).capitalize()
+                bloque_importes = match_despues.group(3).strip()
+                importes = re.findall(r"[\d\.,]+\s*[A-Za-z]{2,3}", bloque_importes)
+                if len(importes) < 6:
+                    archivos_fallidos.append(archivo.name)
+                    continue
+
+                imp_op = round(euro_a_numero(fix_currency(importes[0])), 2)
+                comision_ing = round(euro_a_numero(fix_currency(importes[2])), 2)
+                gastos_bolsa = round(euro_a_numero(fix_currency(importes[3])), 2)
+                impuestos = round(euro_a_numero(fix_currency(importes[4])), 2)
+                if len(importes) >= 7:
+                    com_cambio = round(euro_a_numero(fix_currency(importes[5])), 2)
+                    imp_total = round(euro_a_numero(fix_currency(importes[6])), 2)
+                else:
+                    com_cambio = 0.0
+                    imp_total = round(euro_a_numero(fix_currency(importes[5])), 2)
+
+                gastos_tot = round(gastos_bolsa + impuestos + com_cambio, 2)
+
+                fechas = re.findall(r"(\d{2}/\d{2}/\d{4})", texto_unido)
+                fecha_str = fechas[1] if len(fechas) > 1 else (fechas[0] if fechas else "")
+                try:
+                    dt_fecha = datetime.strptime(fecha_str, "%d/%m/%Y")
+                    fecha_sql = dt_fecha.strftime("%Y-%m-%d")
+                    etiqueta_mes = dt_fecha.strftime("%Y-%m")
+                except Exception:
+                    fecha_sql = datetime.now().strftime("%Y-%m-%d")
+                    etiqueta_mes = datetime.now().strftime("%Y-%m")
+
+                es_derecho = (
+                    ".D " in empresa_pdf.upper()
+                    or ".D." in empresa_pdf.upper()
+                    or empresa_pdf.upper().endswith(".D")
+                    or "DERECHO" in empresa_pdf.upper()
+                    or isin_pdf.startswith("ES06")
+                )
+
+                if not es_derecho:
+                    archivos_no_derecho.append(f"{archivo.name} ({empresa_pdf} · {isin_pdf})")
+                    continue
+
+                match_emp, isin_matriz = resolver_matriz_operacion(
+                    isin_pdf, empresa_pdf, db_isin, db_nombre
+                )
+                nombre_empresa = (
+                    str(match_emp.get("NombreING", empresa_pdf)).strip().upper()
+                    if match_emp
+                    else empresa_pdf.upper()
+                )
+                num_derechos = extraer_entero_derechos(titulos_str)
+
+                datos_extraidos.append(
+                    {
+                        "Guardar": tipo_op == "Compra",
+                        "Operación": tipo_op,
+                        "fecha_compra_der": fecha_sql,
+                        "empresa": nombre_empresa,
+                        "isin_matriz": isin_matriz,
+                        "isin_derecho": isin_pdf,
+                        "nombre_ampliacion": f"Ampliación {nombre_empresa} {etiqueta_mes}",
+                        "num_derechos_comprados": num_derechos,
+                        "importe_operacion": imp_op,
+                        "comision": comision_ing,
+                        "gastos": gastos_tot,
+                        "coste_comprados": imp_total,
+                        "notas": f"PDF: {archivo.name}",
+                    }
+                )
+        except Exception:
+            archivos_fallidos.append(archivo.name)
+
+        gc.collect()
+        barra.progress((i + 1) / total)
+
+    estado_txt.empty()
+    return datos_extraidos, archivos_no_derecho, archivos_fallidos
 
 
 # ==========================================
@@ -258,7 +438,7 @@ def mostrar_gestor_empresas():
 def mostrar_gestor_derechos():
     st.markdown("## Gestor de Derechos y Scrip Dividends")
     st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Controla tus ampliaciones de capital (Iberdrola, ACS, Viscofan, Vidrala...) en dos pasos y envíalas limpias a tu cartera.</p>",
+        "<p style='color: #8FA3C2; margin-top:-10px;'>Sube tus PDFs de compra de derechos de ING, contrólalos en bandeja y ciérralos en 1 clic cuando te entreguen las acciones.</p>",
         unsafe_allow_html=True,
     )
 
@@ -297,18 +477,157 @@ def mostrar_gestor_derechos():
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    tab_pend, tab_reg, tab_hist = st.tabs(
+    tab_pdf, tab_pend, tab_reg, tab_hist = st.tabs(
         [
+            "📄 Subir PDFs de Derechos (Automático)",
             "⏳ Pendientes (Cerrar y pasar a Cartera)",
-            "➕ Registrar Manualmente / Scrip Gratis",
+            "➕ Registro Manual / Scrip Gratis",
             "📜 Histórico Completo",
         ]
     )
 
+    # -------------------------------------------------------------
+    # PESTAÑA 1: LECTOR AUTOMÁTICO DE PDFs DE DERECHOS
+    # -------------------------------------------------------------
+    with tab_pdf:
+        st.subheader("Importar compras de derechos desde PDFs de ING")
+        st.caption(
+            "Arrastra aquí uno o varios justificantes PDF de compra de derechos (IBE.D, ACS.D, VIS.D, VID.D...). El sistema leerá todos los datos automáticamente."
+        )
+
+        archivos_der_pdf = st.file_uploader(
+            "Sube tus PDFs de Derechos aquí",
+            type=["pdf"],
+            accept_multiple_files=True,
+            key="uploader_derechos_pdf",
+        )
+
+        if archivos_der_pdf:
+            firma_lote = "".join([f"{a.name}_{a.size}" for a in archivos_der_pdf])
+            if st.session_state.get("der_pdf_firma") != firma_lote:
+                extraidos, no_derechos, fallidos = _leer_pdfs_derechos_ing(archivos_der_pdf, supabase)
+                st.session_state["der_pdf_firma"] = firma_lote
+                st.session_state["der_pdf_data"] = extraidos
+                st.session_state["der_pdf_no_der"] = no_derechos
+                st.session_state["der_pdf_fallos"] = fallidos
+
+            if st.session_state.get("der_pdf_no_der"):
+                lista_nd = "\n".join([f"- {x}" for x in st.session_state["der_pdf_no_der"]])
+                st.info(
+                    f"ℹ️ **Omitidos por ser operaciones normales (no derechos):** Súbelos en *Compras y Ventas*:\n\n{lista_nd}"
+                )
+
+            if st.session_state.get("der_pdf_fallos"):
+                lista_fl = "\n".join([f"- {x}" for x in st.session_state["der_pdf_fallos"]])
+                st.warning(f"⚠️ **No se pudieron leer estos PDFs:**\n\n{lista_fl}")
+
+            extraidos = st.session_state.get("der_pdf_data", [])
+            if extraidos:
+                df_prev = pd.DataFrame(extraidos)
+
+                # Avisamos si viene alguna Venta de derechos sobrantes
+                df_ventas_der = df_prev[df_prev["Operación"] == "Venta"]
+                if not df_ventas_der.empty:
+                    st.info(
+                        "💡 Has subido también PDF(s) de **Venta de derechos**. Los dejamos desmarcados por defecto; puedes consultar aquí su importe y cantidad para anotarlos como *Derechos sobrantes vendidos* al cerrar la ampliación."
+                    )
+
+                st.markdown("##### 👀 Revisa los datos leídos (puedes editar `nombre_ampliacion` o `notas` si quieres):")
+                df_editado = st.data_editor(
+                    df_prev,
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "Guardar": st.column_config.CheckboxColumn("Guardar", default=True),
+                        "Operación": st.column_config.TextColumn("Operación", disabled=True),
+                        "fecha_compra_der": st.column_config.TextColumn("Fecha", disabled=True),
+                        "empresa": st.column_config.TextColumn("Empresa"),
+                        "isin_matriz": st.column_config.TextColumn("ISIN Matriz"),
+                        "isin_derecho": st.column_config.TextColumn("ISIN Derecho", disabled=True),
+                        "nombre_ampliacion": st.column_config.TextColumn("Nombre Ampliación"),
+                        "num_derechos_comprados": st.column_config.NumberColumn("Nº Derechos", format="%d"),
+                        "importe_operacion": st.column_config.NumberColumn("Importe Op. (€)", format="%.2f €"),
+                        "comision": st.column_config.NumberColumn("Comisión (€)", format="%.2f €"),
+                        "gastos": st.column_config.NumberColumn("Gastos (€)", format="%.2f €"),
+                        "coste_comprados": st.column_config.NumberColumn("Coste Total (€)", format="%.2f €"),
+                        "notas": st.column_config.TextColumn("Notas"),
+                    },
+                    key="editor_pdf_derechos",
+                )
+
+                df_marcado = df_editado[df_editado["Guardar"] == True]
+                if not df_marcado.empty:
+                    if st.button(
+                        f"☁️ Guardar {len(df_marcado)} compra(s) en Bandeja Pendiente",
+                        type="primary",
+                        use_container_width=True,
+                    ):
+                        with st.spinner("Comprobando duplicados y guardando en GestionDerechos..."):
+                            try:
+                                res_ex = (
+                                    supabase.table("GestionDerechos")
+                                    .select("fecha_compra_der, isin_matriz, num_derechos_comprados, coste_comprados")
+                                    .execute()
+                                )
+                                firmas_ex = set()
+                                for rd in res_ex.data or []:
+                                    firmas_ex.add(
+                                        f"{rd.get('fecha_compra_der')}_{rd.get('isin_matriz')}_{rd.get('num_derechos_comprados')}_{round(float(rd.get('coste_comprados') or 0), 2)}"
+                                    )
+
+                                registros_nuevos, omitidos = [], 0
+                                for _, r in df_marcado.iterrows():
+                                    f_sql = str(r["fecha_compra_der"]).strip()
+                                    isin_m = str(r["isin_matriz"]).strip().upper()
+                                    qty = int(r["num_derechos_comprados"])
+                                    coste = round(float(r["coste_comprados"]), 2)
+                                    firma_act = f"{f_sql}_{isin_m}_{qty}_{coste}"
+
+                                    if firma_act in firmas_ex:
+                                        omitidos += 1
+                                    else:
+                                        registros_nuevos.append(
+                                            {
+                                                "empresa": str(r["empresa"]).strip().upper(),
+                                                "isin_matriz": isin_m,
+                                                "isin_derecho": str(r["isin_derecho"]).strip().upper(),
+                                                "nombre_ampliacion": str(r["nombre_ampliacion"]).strip(),
+                                                "estado": "PENDIENTE",
+                                                "fecha_compra_der": f_sql,
+                                                "num_derechos_comprados": qty,
+                                                "importe_operacion": round(float(r["importe_operacion"]), 2),
+                                                "comision": round(float(r["comision"]), 2),
+                                                "gastos": round(float(r["gastos"]), 2),
+                                                "coste_comprados": coste,
+                                                "notas": str(r["notas"]).strip(),
+                                            }
+                                        )
+                                        firmas_ex.add(firma_act)
+
+                                if registros_nuevos:
+                                    supabase.table("GestionDerechos").insert(registros_nuevos).execute()
+                                    st.success(
+                                        f"✅ ¡{len(registros_nuevos)} compra(s) de derechos guardadas como PENDIENTES! (Omitidos {omitidos} duplicados)"
+                                    )
+                                    st.balloons()
+                                    st.session_state.pop("der_pdf_firma", None)
+                                    st.session_state.pop("der_pdf_data", None)
+                                    time.sleep(1.5)
+                                    st.rerun()
+                                else:
+                                    st.info(
+                                        f"ℹ️ No se ha guardado nada. Los {omitidos} PDF(s) seleccionados ya estaban en `GestionDerechos`."
+                                    )
+                            except Exception as e:
+                                st.error(f"❌ Error al guardar en `GestionDerechos`: {e}")
+
+    # -------------------------------------------------------------
+    # PESTAÑA 2: PENDIENTES DE CANJE
+    # -------------------------------------------------------------
     with tab_pend:
         if df_pend.empty:
             st.info(
-                "🎉 No tienes compras de derechos pendientes de canje. Cuando subas un PDF de derechos en 'Compras y Ventas' y lo envíes a la bandeja, aparecerá aquí."
+                "🎉 No tienes compras de derechos pendientes de canje. Sube tus PDFs en la primera pestaña para empezar."
             )
         else:
             st.subheader("Compras de derechos en curso")
@@ -476,12 +795,15 @@ def mostrar_gestor_derechos():
                 else:
                     st.warning("Indica al menos 1 acción (gratis o por redondeo) para poder cerrar la ampliación.")
 
+    # -------------------------------------------------------------
+    # PESTAÑA 3: REGISTRO MANUAL / SCRIP 100% LIBERADO
+    # -------------------------------------------------------------
     with tab_reg:
         modo_reg = st.radio(
             "¿Qué quieres registrar?",
             [
-                "🎟️ Compra de derechos pendiente de canje",
                 "🎁 Scrip 100% Liberado (Acciones gratis a 0 € sin comprar derechos)",
+                "🎟️ Compra de derechos manual (sin PDF)",
             ],
             horizontal=True,
         )
@@ -506,7 +828,7 @@ def mostrar_gestor_derechos():
         lista_emp_keys = sorted(list(mapa_emp_opciones.keys()))
 
         if modo_reg.startswith("🎟️"):
-            st.subheader("Registrar compra de derechos (Estado: PENDIENTE)")
+            st.subheader("Registrar compra de derechos manualmente (Estado: PENDIENTE)")
             with st.form("form_manual_derechos", clear_on_submit=True):
                 c1, c2 = st.columns(2)
                 sel_emp = c1.selectbox("🏢 Empresa matriz", lista_emp_keys)
@@ -596,6 +918,9 @@ def mostrar_gestor_derechos():
                     time.sleep(1.2)
                     st.rerun()
 
+    # -------------------------------------------------------------
+    # PESTAÑA 4: HISTÓRICO Y BORRADO
+    # -------------------------------------------------------------
     with tab_hist:
         if df_der.empty:
             st.info("Todavía no hay historial en `GestionDerechos`.")
