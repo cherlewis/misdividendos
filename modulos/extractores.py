@@ -7,6 +7,7 @@ from datetime import datetime
 import pandas as pd
 import pdfplumber
 import streamlit as st
+from schema_db import Tablas, ColDerechos as D, ColCompraVenta as CV, cols
 from utils import (
     MAP_DERECHOS_MATRIZ,
     buscar_dato,
@@ -129,7 +130,7 @@ def mostrar_dividendos_excel():
                     try:
                         supabase = get_supabase()
                         respuesta = (
-                            supabase.table("Empresas")
+                            supabase.table(Tablas.EMPRESAS)
                             .select("ISIN, NombreING, Pais, Sector, Subsector, NombreHacienda")
                             .execute()
                         )
@@ -292,7 +293,7 @@ def mostrar_dividendos_excel():
                         try:
                             supabase = get_supabase()
                             res_db = (
-                                supabase.table("MovimientosDividendos").select("fecha, empresa, bruto_ing").execute()
+                                supabase.table(Tablas.DIVIDENDOS).select("fecha, empresa, bruto_ing").execute()
                             )
 
                             db_existentes = set()
@@ -342,7 +343,7 @@ def mostrar_dividendos_excel():
                                     db_existentes.add(firma_actual)
 
                             if registros_a_subir:
-                                supabase.table("MovimientosDividendos").insert(registros_a_subir).execute()
+                                supabase.table(Tablas.DIVIDENDOS).insert(registros_a_subir).execute()
                                 if duplicados_omitidos > 0:
                                     st.success(
                                         f"✅ ¡{len(registros_a_subir)} movimientos subidos! (Omitidos {duplicados_omitidos} duplicados)"
@@ -408,11 +409,11 @@ def mostrar_compras_ventas():
                                 ).strip()
 
                                 titulos, empresa = "0", "Desconocida"
-                                match_emp_tit = re.search(r"^(.*?)\s+(\d+)$", texto_antes)
+                                match_emp_tit = re.search(r"^(.*?)\s+(\d[\d\.]*)$", texto_antes)
                                 if match_emp_tit:
                                     empresa, titulos = match_emp_tit.group(1).strip(), match_emp_tit.group(2).strip()
                                 else:
-                                    match_tit_emp = re.search(r"^(\d+)\s+(.*?)$", texto_antes)
+                                    match_tit_emp = re.search(r"^(\d[\d\.]*)\s+(.*?)$", texto_antes)
                                     if match_tit_emp:
                                         titulos, empresa = match_tit_emp.group(1).strip(), match_tit_emp.group(2).strip()
                                     else:
@@ -518,7 +519,7 @@ def mostrar_compras_ventas():
                     try:
                         supabase = get_supabase()
                         respuesta = (
-                            supabase.table("Empresas")
+                            supabase.table(Tablas.EMPRESAS)
                             .select("ISIN, NombreING, Pais, Sector, Subsector, NombreHacienda")
                             .execute()
                         )
@@ -604,7 +605,7 @@ def mostrar_compras_ventas():
                             )
 
                         if st.button(
-                            "🎟️ Guardar derechos en Bandeja Pendiente (GestionDerechos)",
+                            f"🎟️ Guardar derechos en Bandeja Pendiente ({Tablas.DERECHOS})",
                             type="primary",
                             use_container_width=True,
                         ):
@@ -612,15 +613,15 @@ def mostrar_compras_ventas():
                                 try:
                                     supabase = get_supabase()
                                     res_ex = (
-                                        supabase.table("GestionDerechos")
-                                        .select("fecha_compra_der, isin_matriz, num_derechos_comprados, coste_comprados")
+                                        supabase.table(Tablas.DERECHOS)
+                                        .select(cols(D.FECHA_COMPRA, D.ISIN_MATRIZ, D.NUM_DERECHOS, D.COSTE_TOTAL))
                                         .execute()
                                     )
                                     firmas_ex = set()
                                     if res_ex.data:
                                         for rd in res_ex.data:
                                             firmas_ex.add(
-                                                f"{rd.get('fecha_compra_der')}_{rd.get('isin_matriz')}_{rd.get('num_derechos_comprados')}_{round(float(rd.get('coste_comprados') or 0), 2)}"
+                                                f"{rd.get(D.FECHA_COMPRA)}_{rd.get(D.ISIN_MATRIZ)}_{rd.get(D.NUM_DERECHOS)}_{round(float(rd.get(D.COSTE_TOTAL) or 0), 2)}"
                                             )
 
                                     nuevos_der, omitidos = [], 0
@@ -631,7 +632,8 @@ def mostrar_compras_ventas():
                                         except Exception:
                                             f_sql = datetime.now().strftime("%Y-%m-%d")
                                         isin_m = str(r["ISIN_Matriz"]).strip().upper()
-                                        der_qty = int(round(euro_a_numero(str(r["Titulos_Originales_PDF"]))))
+                                        solo_ent = str(r["Titulos_Originales_PDF"]).split(",")[0]
+                                        der_qty = int(re.sub(r"[^\d]", "", solo_ent) or 0)
                                         imp_op_n = round(euro_a_numero(str(r["Importe Op."])), 2)
                                         com_n = round(euro_a_numero(str(r["Comisión ING"])), 2)
                                         gast_n = round(
@@ -645,29 +647,29 @@ def mostrar_compras_ventas():
                                         else:
                                             nuevos_der.append(
                                                 {
-                                                    "empresa": str(r["NombreING"]).strip().upper(),
-                                                    "isin_matriz": isin_m,
-                                                    "isin_derecho": str(r["ISIN_Original_PDF"]).strip().upper(),
-                                                    "nombre_ampliacion": ampliacion_auto.strip(),
-                                                    "estado": "PENDIENTE",
-                                                    "fecha_compra_der": f_sql,
-                                                    "num_derechos_comprados": der_qty,
-                                                    "importe_operacion": imp_op_n,
-                                                    "comision": com_n,
-                                                    "gastos": gast_n,
-                                                    "coste_comprados": coste_n,
-                                                    "notas": f"Importado de PDF: {r['Archivo']}",
+                                                    D.EMPRESA: str(r["NombreING"]).strip().upper(),
+                                                    D.ISIN_MATRIZ: isin_m,
+                                                    D.ISIN_DERECHO: str(r["ISIN_Original_PDF"]).strip().upper(),
+                                                    D.NOMBRE_AMPLIACION: ampliacion_auto.strip(),
+                                                    D.ESTADO: "PENDIENTE",
+                                                    D.FECHA_COMPRA: f_sql,
+                                                    D.NUM_DERECHOS: der_qty,
+                                                    D.IMPORTE_OP: imp_op_n,
+                                                    D.COMISION: com_n,
+                                                    D.GASTOS: gast_n,
+                                                    D.COSTE_TOTAL: coste_n,
+                                                    D.NOTAS: f"Importado de PDF: {r['Archivo']}",
                                                 }
                                             )
                                             firmas_ex.add(firma_act)
 
                                     if nuevos_der:
-                                        supabase.table("GestionDerechos").insert(nuevos_der).execute()
+                                        supabase.table(Tablas.DERECHOS).insert(nuevos_der).execute()
                                         st.success(
                                             f"✅ ¡{len(nuevos_der)} compra(s) enviadas a tu Bandeja Pendiente! (Omitidos {omitidos} duplicados)"
                                         )
                                     else:
-                                        st.info("ℹ️ Estas compras de derechos ya estaban registradas en `GestionDerechos`.")
+                                        st.info(f"ℹ️ Estas compras de derechos ya estaban registradas en `{Tablas.DERECHOS}`.")
 
                                     st.session_state["ops_df"] = (
                                         st.session_state["ops_df"].drop(index=derechos_indices).reset_index(drop=True)
@@ -675,7 +677,7 @@ def mostrar_compras_ventas():
                                     time.sleep(1.2)
                                     st.rerun()
                                 except Exception as e:
-                                    st.error(f"❌ Error al guardar en `GestionDerechos`: {e}")
+                                    st.error(f"❌ Error al guardar en `{Tablas.DERECHOS}`: {e}")
 
                     with tab_rapida:
                         st.info(
@@ -763,21 +765,21 @@ def mostrar_compras_ventas():
                     )
 
                 with col_db:
-                    if st.button("☁️ Guardar en MovimientosCompraVenta (DB)", type="primary", use_container_width=True):
+                    if st.button(f"☁️ Guardar en {Tablas.COMPRA_VENTA} (DB)", type="primary", use_container_width=True):
                         with st.spinner("Comprobando duplicados y guardando en Supabase..."):
                             try:
                                 supabase = get_supabase()
                                 res_db = (
-                                    supabase.table("MovimientosCompraVenta")
-                                    .select("FechaEjecucion, ISIN, TipoOperacion, ImporteTotal")
+                                    supabase.table(Tablas.COMPRA_VENTA)
+                                    .select(cols(CV.FECHA_EJECUCION, CV.ISIN, CV.TIPO_OPERACION, CV.IMPORTE_TOTAL))
                                     .execute()
                                 )
                                 db_existentes = set()
                                 if res_db.data:
                                     for row_db in res_db.data:
-                                        imp_db = round(float(row_db.get("ImporteTotal", 0)), 2)
+                                        imp_db = round(float(row_db.get(CV.IMPORTE_TOTAL, 0)), 2)
                                         db_existentes.add(
-                                            f"{row_db.get('FechaEjecucion')}_{row_db.get('ISIN')}_{row_db.get('TipoOperacion')}_{imp_db}"
+                                            f"{row_db.get(CV.FECHA_EJECUCION)}_{row_db.get(CV.ISIN)}_{row_db.get(CV.TIPO_OPERACION)}_{imp_db}"
                                         )
 
                                 registros_a_subir = []
@@ -807,22 +809,22 @@ def mostrar_compras_ventas():
 
                                         registros_a_subir.append(
                                             {
-                                                "ISIN": isin,
-                                                "Titulos": titulos,
-                                                "TipoOperacion": tipo_op,
-                                                "Precio": precio,
-                                                "ImporteOperacion": imp_op,
-                                                "Comision": comision_ing,
-                                                "Gastos": gastos_totales,
-                                                "TotalComision": total_comision,
-                                                "ImporteTotal": imp_total,
-                                                "FechaEjecucion": fecha_sql,
-                                                "ComisionCambioDivisa": com_cambio,
+                                                CV.ISIN: isin,
+                                                CV.TITULOS: titulos,
+                                                CV.TIPO_OPERACION: tipo_op,
+                                                CV.PRECIO: precio,
+                                                CV.IMPORTE_OP: imp_op,
+                                                CV.COMISION: comision_ing,
+                                                CV.GASTOS: gastos_totales,
+                                                CV.TOTAL_COMISION: total_comision,
+                                                CV.IMPORTE_TOTAL: imp_total,
+                                                CV.FECHA_EJECUCION: fecha_sql,
+                                                CV.COMISION_CAMBIO: com_cambio,
                                             }
                                         )
 
                                 if registros_a_subir:
-                                    supabase.table("MovimientosCompraVenta").insert(registros_a_subir).execute()
+                                    supabase.table(Tablas.COMPRA_VENTA).insert(registros_a_subir).execute()
                                     st.success(f"✅ ¡Se han guardado {len(registros_a_subir)} movimientos NUEVOS!")
                                     st.balloons()
                                 else:
@@ -981,7 +983,7 @@ def mostrar_extractor_ing():
             supabase = None
             try:
                 supabase = get_supabase()
-                res_empresas = supabase.table("Empresas").select("ISIN, NombreING").execute()
+                res_empresas = supabase.table(Tablas.EMPRESAS).select("ISIN, NombreING").execute()
                 if res_empresas.data:
                     for e in res_empresas.data:
                         if e.get("NombreING") and e.get("ISIN"):
@@ -1168,12 +1170,12 @@ def mostrar_extractor_ing():
                 )
 
             with col_db:
-                if st.button("☁️ Subir a Base de Datos (informefiscaling)", type="primary", use_container_width=True):
+                if st.button(f"☁️ Subir a Base de Datos ({Tablas.INFORME_ING})", type="primary", use_container_width=True):
                     with st.spinner("Comprobando duplicados y guardando en Supabase..."):
                         try:
                             supabase = supabase or get_supabase()
                             res_db = (
-                                supabase.table("informefiscaling")
+                                supabase.table(Tablas.INFORME_ING)
                                 .select("isin, importe_bruto")
                                 .eq("ejercicio_fiscal", int(ejercicio_fiscal_ing))
                                 .execute()
@@ -1213,7 +1215,7 @@ def mostrar_extractor_ing():
                                     )
 
                             if registros_a_subir:
-                                supabase.table("informefiscaling").insert(registros_a_subir).execute()
+                                supabase.table(Tablas.INFORME_ING).insert(registros_a_subir).execute()
                                 st.success(
                                     f"✅ ¡{len(registros_a_subir)} registros NUEVOS guardados para {ejercicio_fiscal_ing}!"
                                 )
@@ -1249,7 +1251,6 @@ def mostrar_extractor_aeat():
                     else pd.read_excel(archivo_aeat)
                 ).fillna("")
 
-                # Cazador de cabeceras
                 cols_actuales = " ".join([str(c).lower() for c in df_aeat.columns])
                 if "emisor" not in cols_actuales and "declarante" not in cols_actuales:
                     header_idx = -1
@@ -1284,7 +1285,7 @@ def mostrar_extractor_aeat():
                 supabase = None
                 try:
                     supabase = get_supabase()
-                    res_empresas = supabase.table("Empresas").select("ISIN, NombreING, NombreHacienda").limit(5000).execute()
+                    res_empresas = supabase.table(Tablas.EMPRESAS).select("ISIN, NombreING, NombreHacienda").limit(5000).execute()
                     lista_empresas = res_empresas.data or []
 
                     map_isin, map_hac, map_ing, map_name_to_isin, isins_en_db = {}, {}, {}, {}, set()
@@ -1373,7 +1374,6 @@ def mostrar_extractor_aeat():
                 st.write("📊 **Vista previa de los datos enriquecidos (Listos para subir):**")
                 st.dataframe(df_aeat, use_container_width=True, hide_index=True)
 
-                # Escáner de coherencia contra la tabla Empresas
                 empresas_sin_isin, isins_no_registrados = set(), set()
                 info_derechos_warning = {
                     "ES06670509O8": " ➡️ *Derechos de ACS*",
@@ -1418,12 +1418,12 @@ def mostrar_extractor_aeat():
                 st.markdown("---")
                 st.info("💡 **Filtro Anti-Duplicados Inteligente Activado:** El sistema cotejará Código + NIF + Importe.")
 
-                if st.button("☁️ Subir a Base de Datos (informefiscalaeat)", type="primary"):
+                if st.button(f"☁️ Subir a Base de Datos ({Tablas.INFORME_AEAT})", type="primary"):
                     with st.spinner("Comprobando duplicados y subiendo a la nube..."):
                         try:
                             supabase = supabase or get_supabase()
                             res_db = (
-                                supabase.table("informefiscalaeat")
+                                supabase.table(Tablas.INFORME_AEAT)
                                 .select("codigo_emisor, nif_emisor, nombre_emisor, importe_integro")
                                 .eq("ejercicio_fiscal", int(ejercicio_fiscal_aeat))
                                 .execute()
@@ -1479,7 +1479,7 @@ def mostrar_extractor_aeat():
                                     )
 
                             if registros_aeat:
-                                supabase.table("informefiscalaeat").insert(registros_aeat).execute()
+                                supabase.table(Tablas.INFORME_AEAT).insert(registros_aeat).execute()
                                 st.success(
                                     f"✅ ¡{len(registros_aeat)} operaciones NUEVAS guardadas con éxito para {ejercicio_fiscal_aeat}!"
                                 )
