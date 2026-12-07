@@ -1,11 +1,16 @@
+import time
+from datetime import datetime
 import pandas as pd
 import streamlit as st
 from config_ui import PALETA_TWEENVEST
 from modulos.motor_cartera import (
     calcular_cartera_completa,
     obtener_cotizaciones_y_divisas,
+    obtener_equivalencia_derechos,
 )
-from utils import formatear_moneda
+from schema_db import Tablas, ColEmpresas as E, ColEquivalenciaDerechos as EQ
+from utils import formatear_moneda, get_supabase
+
 
 
 def _color_positivo_negativo(val):
@@ -38,15 +43,15 @@ def mostrar_cartera():
     try:
         with st.spinner("Calculando posiciones FIFO y sincronizando cotizaciones..."):
             df_pos, df_lotes, df_ventas, meta = calcular_cartera_completa(cargar_cotizaciones=True)
+            df_eq_info, err_eq = obtener_equivalencia_derechos()
     except Exception as e:
         st.error(f"❌ Error al calcular la cartera: {e}")
         return
 
     if df_pos.empty and df_ventas.empty:
         st.info(
-            "Todavía no hay movimientos en `MovimientosCompraVenta`. Sube tus PDFs en **Compras y Ventas** o cierra una ampliación en **Gestor de Derechos** para ver tu cartera aquí."
+            "Todavía no hay movimientos en `MovimientosCompraVenta`. Sube tus PDFs en **Compras y Ventas** o cierra una ampliación en **Gestor de Derechos** para ver tus posiciones aquí."
         )
-        return
 
     # Barra informativa discreta (hora de cotización + tipos de cambio aplicados)
     fx_chips = []
@@ -118,12 +123,13 @@ def mostrar_cartera():
     # ==========================================
     # 📑 PESTAÑAS DE MI CARTERA
     # ==========================================
-    tab_pos, tab_dist, tab_lotes, tab_ventas = st.tabs(
+    tab_pos, tab_dist, tab_lotes, tab_ventas, tab_derechos = st.tabs(
         [
             "📊 Posiciones Activas",
             "🥧 Distribución por Peso Real",
             "🔍 Lotes FIFO (Auditoría)",
             "💰 Ventas Realizadas",
+            "📋 Equivalencia Derechos",
         ]
     )
 
@@ -438,3 +444,181 @@ def mostrar_cartera():
                 file_name="Ventas_Realizadas_FIFO.csv",
                 mime="text/csv",
             )
+
+    # -------------------------------------------------------------
+    # TAB 5: TABLA INFORMATIVA SIMPLE DE EQUIVALENCIA DE DERECHOS
+    # -------------------------------------------------------------
+    with tab_derechos:
+        st.subheader("Equivalencia de Derechos por Empresa (Referencia)")
+        st.caption(
+            "Tabla informativa independiente con la fecha de liberación de derechos, la empresa y el número de derechos necesarios para obtener 1 acción."
+        )
+
+        if err_eq:
+            st.warning(
+                f"⚠️ Todavía no existe la tabla `{Tablas.EQUIVALENCIA_DERECHOS}` en tu Supabase (o no se ha podido leer)."
+            )
+            st.info(
+                "Ejecuta el script SQL de `sql_equivalencia_derechos.md` en el SQL Editor de Supabase (sin RLS) y recarga esta página."
+            )
+            st.caption(f"Detalle técnico: {err_eq}")
+        else:
+            # Cargamos listado de empresas para facilitar el selector al añadir registros
+            empresas_catalogo = []
+            try:
+                supabase = get_supabase()
+                res_emp_cat = supabase.table(Tablas.EMPRESAS).select(E.NOMBRE_ING).order(E.NOMBRE_ING).execute()
+                empresas_catalogo = sorted(
+                    {
+                        str(r.get(E.NOMBRE_ING) or "").strip().upper()
+                        for r in (res_emp_cat.data or [])
+                        if str(r.get(E.NOMBRE_ING) or "").strip()
+                    }
+                )
+            except Exception:
+                supabase = None
+
+            if not df_eq_info.empty:
+                f_eq1, f_eq2 = st.columns([2, 1])
+                emps_disp = ["Todas"] + sorted(df_eq_info["Empresa"].dropna().unique().tolist())
+                anios_disp = ["Todos"] + sorted(df_eq_info["Año"].dropna().unique().tolist(), reverse=True)
+                sel_emp_eq = f_eq1.selectbox("🏢 Filtrar por empresa", emps_disp, key="eq_filtro_emp")
+                sel_anio_eq = f_eq2.selectbox("📅 Filtrar por año", anios_disp, key="eq_filtro_anio")
+
+                df_eq_f = df_eq_info.copy()
+                if sel_emp_eq != "Todas":
+                    df_eq_f = df_eq_f[df_eq_f["Empresa"] == sel_emp_eq]
+                if sel_anio_eq != "Todos":
+                    df_eq_f = df_eq_f[df_eq_f["Año"] == sel_anio_eq]
+
+                cols_eq_ver = ["Fecha Liberación", "Empresa", "Equivalencia", "Derechos / 1 Acción", "Notas"]
+                st.dataframe(
+                    df_eq_f[cols_eq_ver],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+                csv_eq = df_eq_f[cols_eq_ver].to_csv(index=False, sep=";").encode("utf-8-sig")
+                st.download_button(
+                    label="⬇️ Descargar Tabla de Equivalencias (CSV)",
+                    data=csv_eq,
+                    file_name="Equivalencia_Derechos.csv",
+                    mime="text/csv",
+                )
+            else:
+                st.info("Todavía no hay registros en esta tabla. Añade el primero justo debajo.")
+
+            st.markdown("---")
+
+            # Formulario rápido para añadir una nueva equivalencia
+            with st.expander("➕ Añadir nueva equivalencia de derechos", expanded=df_eq_info.empty):
+                with st.form("form_add_equivalencia", clear_on_submit=True):
+                    c1, c2, c3 = st.columns([1, 1.5, 1])
+                    f_lib = c1.date_input("📅 Fecha liberación de derechos", value=datetime.now().date())
+
+                    opciones_emp_form = (
+                        empresas_catalogo + ["➕ Otra empresa (escribir abajo)"]
+                        if empresas_catalogo
+                        else ["IBERDROLA", "ACS", "VISCOFAN", "VIDRALA", "➕ Otra empresa (escribir abajo)"]
+                    )
+                    emp_sel = c2.selectbox("🏢 Empresa", opciones_emp_form)
+                    der_acc = c3.number_input(
+                        "⚖️ Derechos por 1 acción",
+                        min_value=1,
+                        value=20,
+                        step=1,
+                        help="Ejemplo: 58 si se necesitan 58 derechos para recibir 1 acción nueva.",
+                    )
+
+                    c4, c5 = st.columns(2)
+                    emp_manual = c4.text_input(
+                        "✏️ Nombre manual (solo si elegiste 'Otra empresa')",
+                        placeholder="Ej. FERROVIAL",
+                    )
+                    notas_eq = c5.text_input("📝 Notas (opcional)", placeholder="Ej. Scrip Julio 2026")
+
+                    if st.form_submit_button("💾 Guardar equivalencia", type="primary", use_container_width=True):
+                        empresa_final = (
+                            emp_manual.strip().upper()
+                            if emp_sel == "➕ Otra empresa (escribir abajo)"
+                            else emp_sel.strip().upper()
+                        )
+                        if not empresa_final:
+                            st.warning("⚠️ Indica el nombre de la empresa.")
+                        else:
+                            try:
+                                sb = supabase or get_supabase()
+                                sb.table(Tablas.EQUIVALENCIA_DERECHOS).insert(
+                                    {
+                                        EQ.FECHA_LIBERACION: f_lib.strftime("%Y-%m-%d"),
+                                        EQ.EMPRESA: empresa_final,
+                                        EQ.DERECHOS_POR_ACCION: int(der_acc),
+                                        EQ.NOTAS: notas_eq.strip(),
+                                    }
+                                ).execute()
+                                st.success(
+                                    f"✅ Guardado: **{empresa_final}** ({f_lib.strftime('%Y-%m-%d')}) → **{der_acc} derechos = 1 acción**."
+                                )
+                                time.sleep(1)
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"❌ Error al guardar en `{Tablas.EQUIVALENCIA_DERECHOS}`: {e}")
+
+            # Edición / borrado rápido de registros existentes
+            if not df_eq_info.empty:
+                with st.expander("✏️ Editar o eliminar un registro"):
+                    opts_eq_edit = {
+                        f"ID {int(r['ID'])} | {r['Fecha Liberación']} | {r['Empresa']} | {r['Equivalencia']}": int(r["ID"])
+                        for _, r in df_eq_info.iterrows()
+                    }
+                    sel_lbl_ed = st.selectbox("Selecciona registro:", list(opts_eq_edit.keys()), key="sel_eq_edit")
+                    id_ed = opts_eq_edit[sel_lbl_ed]
+                    fila_ed = df_eq_info[df_eq_info["ID"] == id_ed].iloc[0]
+
+                    try:
+                        f_ed_def = datetime.strptime(str(fila_ed["Fecha Liberación"]), "%Y-%m-%d").date()
+                    except Exception:
+                        f_ed_def = datetime.now().date()
+
+                    with st.form("form_edit_equivalencia"):
+                        ce1, ce2, ce3 = st.columns([1, 1.5, 1])
+                        ed_fecha = ce1.date_input("📅 Fecha liberación", value=f_ed_def)
+                        ed_emp = ce2.text_input("🏢 Empresa", value=str(fila_ed["Empresa"]))
+                        ed_der = ce3.number_input(
+                            "⚖️ Derechos / 1 acción",
+                            min_value=1,
+                            value=max(1, int(fila_ed["Derechos / 1 Acción"])),
+                            step=1,
+                        )
+                        ed_notas = st.text_input("📝 Notas", value=str(fila_ed["Notas"]))
+
+                        b1, b2 = st.columns(2)
+                        guardar_ed = b1.form_submit_button("🔄 Actualizar registro", type="primary", use_container_width=True)
+                        borrar_ed = b2.form_submit_button("🗑️ Eliminar registro", use_container_width=True)
+
+                        if guardar_ed:
+                            try:
+                                sb = supabase or get_supabase()
+                                sb.table(Tablas.EQUIVALENCIA_DERECHOS).update(
+                                    {
+                                        EQ.FECHA_LIBERACION: ed_fecha.strftime("%Y-%m-%d"),
+                                        EQ.EMPRESA: ed_emp.strip().upper(),
+                                        EQ.DERECHOS_POR_ACCION: int(ed_der),
+                                        EQ.NOTAS: ed_notas.strip(),
+                                    }
+                                ).eq(EQ.ID, id_ed).execute()
+                                st.success("✅ Registro actualizado.")
+                                time.sleep(1)
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"❌ Error al actualizar: {e}")
+
+                        if borrar_ed:
+                            try:
+                                sb = supabase or get_supabase()
+                                sb.table(Tablas.EQUIVALENCIA_DERECHOS).delete().eq(EQ.ID, id_ed).execute()
+                                st.success("🗑️ Registro eliminado.")
+                                time.sleep(1)
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"❌ Error al eliminar: {e}")
