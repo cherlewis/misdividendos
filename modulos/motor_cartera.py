@@ -3,7 +3,12 @@ from datetime import datetime, timedelta
 import pandas as pd
 import streamlit as st
 import yfinance as yf
-from schema_db import Tablas, ColCompraVenta as CV, ColEmpresas as E
+from schema_db import (
+    Tablas,
+    ColCompraVenta as CV,
+    ColEmpresas as E,
+    ColEquivalenciaDerechos as EQ,
+)
 from utils import get_supabase
 
 
@@ -143,6 +148,46 @@ def obtener_cotizaciones_y_divisas(tickers_tuple: tuple, monedas_extra_tuple: tu
     return cotizaciones, fx_a_eur, datetime.now().strftime("%H:%M:%S")
 
 
+def obtener_equivalencia_derechos():
+    """
+    Descarga la tabla independiente EquivalenciaDerechos desde Supabase con la fecha de
+    liberación de derechos, la empresa y el equivalente de derechos por 1 acción.
+    Devuelve (df_equivalencias, error_msg).
+    """
+    try:
+        supabase = get_supabase()
+        datos = _leer_tabla_completa(supabase, Tablas.EQUIVALENCIA_DERECHOS)
+    except Exception as e:
+        return pd.DataFrame(), str(e)
+
+    if not datos:
+        return pd.DataFrame(), None
+
+    filas = []
+    for r in datos:
+        fecha_lib = str(r.get(EQ.FECHA_LIBERACION) or "").strip()
+        empresa = str(r.get(EQ.EMPRESA) or "").strip().upper()
+        der_x_acc = int(float(r.get(EQ.DERECHOS_POR_ACCION) or 0))
+        notas = str(r.get(EQ.NOTAS) or "").strip()
+        anio = fecha_lib[:4] if len(fecha_lib) >= 4 and fecha_lib[:4].isdigit() else "Sin año"
+
+        filas.append(
+            {
+                "ID": int(r.get(EQ.ID) or 0),
+                "Fecha Liberación": fecha_lib,
+                "Año": anio,
+                "Empresa": empresa,
+                "Derechos / 1 Acción": der_x_acc,
+                "Equivalencia": f"{der_x_acc} derechos = 1 acción" if der_x_acc > 0 else "—",
+                "Notas": notas,
+            }
+        )
+
+    df_eq = pd.DataFrame(filas)
+    df_eq = df_eq.sort_values(by=["Fecha Liberación", "ID"], ascending=[False, False]).reset_index(drop=True)
+    return df_eq, None
+
+
 def calcular_cartera_completa(cargar_cotizaciones: bool = True):
     """
     Lee MovimientosCompraVenta, Empresas y MovimientosDividendos desde Supabase,
@@ -197,7 +242,11 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
     df_movs["_imp_op"] = pd.to_numeric(df_movs[CV.IMPORTE_OP], errors="coerce").fillna(0.0).abs()
     df_movs["_tot_com"] = pd.to_numeric(df_movs[CV.TOTAL_COMISION], errors="coerce").fillna(0.0).abs()
     df_movs["_tipo_raw"] = df_movs[CV.TIPO_OPERACION].fillna("Compra").astype(str).str.strip()
-    df_movs["_id_ord"] = pd.to_numeric(df_movs[CV.ID], errors="coerce").fillna(0) if CV.ID in df_movs.columns else range(len(df_movs))
+    df_movs["_id_ord"] = (
+        pd.to_numeric(df_movs[CV.ID], errors="coerce").fillna(0)
+        if CV.ID in df_movs.columns
+        else range(len(df_movs))
+    )
 
     meta["tipos_operacion_detectados"] = sorted(df_movs["_tipo_raw"].unique().tolist())
 
@@ -225,7 +274,11 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
 
         cat = row["_categoria"]
         titulos = float(row["_titulos"])
-        fecha_str = row["_fecha_dt"].strftime("%Y-%m-%d") if pd.notna(row["_fecha_dt"]) else str(row.get(CV.FECHA_EJECUCION) or "")
+        fecha_str = (
+            row["_fecha_dt"].strftime("%Y-%m-%d")
+            if pd.notna(row["_fecha_dt"])
+            else str(row.get(CV.FECHA_EJECUCION) or "")
+        )
         imp_total = float(row["_imp_total"])
         tipo_raw = row["_tipo_raw"]
 
@@ -255,7 +308,6 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
                     peso = lt["titulos"] / total_previo
                     lt["titulos"] += titulos * peso
             else:
-                # Si llegó una suscripción liberada antes de registrar compras previas, creamos lote a coste 0
                 lotes_por_isin[isin].append(
                     {
                         "fecha": fecha_str,
@@ -292,7 +344,6 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
                     lt["coste_total"] -= coste_parte
                     restante_vender = 0.0
 
-            # Limpiamos lotes vacíos
             lotes_por_isin[isin] = [lt for lt in lotes_por_isin[isin] if lt["titulos"] > EPS]
 
             if restante_vender > 0.01:
@@ -440,7 +491,6 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
             var_hoy_pct = quote["var_dia_pct"]
             estado_precio = "OK"
         else:
-            # Si no hay ticker o falla Yahoo, valoramos al coste para no falsear el total
             precio_orig = p["Precio Medio (€)"]
             moneda_real = p["Moneda_DB"] or "EUR"
             precio_eur = p["Precio Medio (€)"]
