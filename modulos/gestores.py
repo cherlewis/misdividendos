@@ -948,6 +948,28 @@ def mostrar_gestor_derechos():
                     st.success(f"✅ Cuadre exacto: **{total_acciones}** acción(es) nuevas en total y **0** derechos sobrantes.")
                 elif sobrantes_finales > 0:
                     st.info(f"ℹ️ Tras obtener **{total_acciones}** acción(es) en total, sobran **{sobr_fin_txt}** derechos sin canjear.")
+
+            # Vista previa exacta que se guardará en MovimientosCompraVenta
+            filas_preview = []
+            fecha_sql = fecha_entrega.strftime("%Y-%m-%d")
+            if acc_gratis > 0:
+                filas_preview.append(
+                    {
+                        CV.ISIN: isin_matriz_sel,
+                        CV.TITULOS: float(acc_gratis),
+                        CV.TIPO_OPERACION: "Suscripción Liberada (Scrip)",
+                        CV.PRECIO: 0.0,
+                        CV.IMPORTE_OP: 0.0,
+                        CV.COMISION: 0.0,
+                        CV.GASTOS: 0.0,
+                        CV.TOTAL_COMISION: 0.0,
+                        CV.IMPORTE_TOTAL: 0.0,
+                        CV.FECHA_EJECUCION: fecha_sql,
+                        CV.COMISION_CAMBIO: 0.0,
+                    }
+                )
+            if acc_redondeo > 0:
+                precio_unit = round(tot_coste / acc_redondeo, 4)
                 imp_op_final = tot_imp_op if tot_imp_op > 0 else round(tot_coste - tot_com - tot_gastos, 2)
                 filas_preview.append(
                     {
