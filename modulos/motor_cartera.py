@@ -148,10 +148,18 @@ def obtener_cotizaciones_y_divisas(tickers_tuple: tuple, monedas_extra_tuple: tu
     return cotizaciones, fx_a_eur, datetime.now().strftime("%H:%M:%S")
 
 
+def _formatear_ratio_derechos(valor: float) -> str:
+    """Formatea 20.0 -> '20' y 2.75 -> '2,75' para mostrar equivalencias limpias."""
+    if abs(valor - round(valor)) < 1e-6:
+        return str(int(round(valor)))
+    return f"{valor:.4f}".rstrip("0").rstrip(".").replace(".", ",")
+
+
 def obtener_equivalencia_derechos():
     """
     Descarga la tabla independiente EquivalenciaDerechos desde Supabase con la fecha de
-    liberación de derechos, la empresa y el equivalente de derechos por 1 acción.
+    liberación de derechos, empresa, nombre de ampliación y derechos por 1 acción
+    (admitiendo enteros y decimales como 2,75).
     Devuelve (df_equivalencias, error_msg).
     """
     try:
@@ -167,9 +175,11 @@ def obtener_equivalencia_derechos():
     for r in datos:
         fecha_lib = str(r.get(EQ.FECHA_LIBERACION) or "").strip()
         empresa = str(r.get(EQ.EMPRESA) or "").strip().upper()
-        der_x_acc = int(float(r.get(EQ.DERECHOS_POR_ACCION) or 0))
+        ampliacion = str(r.get(EQ.NOMBRE_AMPLIACION) or "").strip()
+        der_x_acc = round(float(r.get(EQ.DERECHOS_POR_ACCION) or 0.0), 4)
         notas = str(r.get(EQ.NOTAS) or "").strip()
         anio = fecha_lib[:4] if len(fecha_lib) >= 4 and fecha_lib[:4].isdigit() else "Sin año"
+        ratio_txt = _formatear_ratio_derechos(der_x_acc) if der_x_acc > 0 else "—"
 
         filas.append(
             {
@@ -177,8 +187,9 @@ def obtener_equivalencia_derechos():
                 "Fecha Liberación": fecha_lib,
                 "Año": anio,
                 "Empresa": empresa,
+                "Ampliación": ampliacion,
                 "Derechos / 1 Acción": der_x_acc,
-                "Equivalencia": f"{der_x_acc} derechos = 1 acción" if der_x_acc > 0 else "—",
+                "Equivalencia": f"{ratio_txt} derechos = 1 acción" if der_x_acc > 0 else "—",
                 "Notas": notas,
             }
         )
