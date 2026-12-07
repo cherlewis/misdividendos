@@ -5,13 +5,73 @@ from datetime import datetime
 import pandas as pd
 import pdfplumber
 import streamlit as st
-from schema_db import Tablas, ColDerechos as D, ColCompraVenta as CV, cols
+from modulos.motor_cartera import obtener_equivalencia_derechos
+from schema_db import (
+    Tablas,
+    ColDerechos as D,
+    ColCompraVenta as CV,
+    ColEmpresas as E,
+    ColEquivalenciaDerechos as EQ,
+    cols,
+)
 from utils import (
     euro_a_numero,
     formatear_moneda,
     get_supabase,
     resolver_matriz_operacion,
 )
+
+
+def _fmt_num_derechos(valor: float) -> str:
+    """Devuelve '20' si es entero o '2,75' si tiene decimales."""
+    if abs(valor - round(valor)) < 1e-6:
+        return str(int(round(valor)))
+    return f"{valor:.4f}".rstrip("0").rstrip(".").replace(".", ",")
+
+
+def _buscar_equivalencia_sugerida(df_eq: pd.DataFrame, empresa: str, fecha_ref_str: str, nombre_amp: str = ""):
+    """
+    Busca en EquivalenciaDerechos la proporción de canje que mejor encaja con la
+    operación pendiente (por coincidencia de ampliación o fecha más cercana ±60 días).
+    """
+    if df_eq is None or df_eq.empty:
+        return None, None
+
+    emp_up = str(empresa or "").strip().upper()
+    df_emp = df_eq[df_eq["Empresa"] == emp_up]
+    if df_emp.empty:
+        return None, None
+
+    # 1) Coincidencia exacta por nombre de ampliación (si existe)
+    amp_clean = str(nombre_amp or "").strip().upper()
+    if amp_clean:
+        coinc_amp = df_emp[df_emp["Ampliación"].astype(str).str.strip().str.upper() == amp_clean]
+        if not coinc_amp.empty:
+            fila = coinc_amp.iloc[0]
+            return float(fila["Derechos / 1 Acción"]), fila.to_dict()
+
+    # 2) Coincidencia por fecha de liberación más próxima (±60 días)
+    try:
+        fecha_ref = datetime.strptime(str(fecha_ref_str).strip(), "%Y-%m-%d").date()
+    except Exception:
+        return None, None
+
+    mejor_fila = None
+    menor_dias = 9999
+    for _, r in df_emp.iterrows():
+        try:
+            f_eq = datetime.strptime(str(r["Fecha Liberación"]).strip(), "%Y-%m-%d").date()
+            dif = abs((fecha_ref - f_eq).days)
+            if dif <= 60 and dif < menor_dias:
+                menor_dias = dif
+                mejor_fila = r
+        except Exception:
+            continue
+
+    if mejor_fila is not None:
+        return float(mejor_fila["Derechos / 1 Acción"]), mejor_fila.to_dict()
+
+    return None, None
 
 
 def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
@@ -534,6 +594,9 @@ def mostrar_gestor_derechos():
         st.caption(f"Detalle técnico: {e}")
         st.stop()
 
+    # Cargamos la tabla de referencia EquivalenciaDerechos (para autocompletar y pestaña 5)
+    df_eq_info, err_eq = obtener_equivalencia_derechos()
+
     df_pend = df_der[df_der[D.ESTADO] == "PENDIENTE"].copy() if not df_der.empty else pd.DataFrame()
     df_cerr = df_der[df_der[D.ESTADO] == "CERRADO"].copy() if not df_der.empty else pd.DataFrame()
 
@@ -548,12 +611,13 @@ def mostrar_gestor_derechos():
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    tab_pdf, tab_pend, tab_reg, tab_hist = st.tabs(
+    tab_pdf, tab_pend, tab_reg, tab_hist, tab_eq = st.tabs(
         [
             "📄 Subir PDFs de Derechos (Automático)",
             "⏳ Pendientes (Cerrar y pasar a Cartera)",
             "➕ Registro Manual / Scrip Gratis",
             "📜 Histórico Completo",
+            "📋 Equivalencias",
         ]
     )
 
@@ -813,6 +877,12 @@ def mostrar_gestor_derechos():
             except Exception:
                 fecha_default = datetime.now().date()
 
+            # Buscamos automáticamente la proporción oficial en tu tabla EquivalenciaDerechos
+            prop_sugerida, eq_match = _buscar_equivalencia_sugerida(
+                df_eq_info, emp_cerrar, fecha_compra_ref, nombre_amp_sel
+            )
+            prop_default = float(prop_sugerida) if prop_sugerida and prop_sugerida > 0 else 20.0
+
             # Solo 3 datos de entrada por operación: todo lo demás se calcula automáticamente
             c_f1, c_f2, c_f3 = st.columns(3)
             fecha_entrega = c_f1.date_input(
@@ -830,60 +900,54 @@ def mostrar_gestor_derechos():
             )
             prop_canje = c_f3.number_input(
                 "⚖️ Proporción canje (der. por 1 acción)",
-                min_value=1,
-                value=20,
-                step=1,
+                min_value=0.01,
+                value=prop_default,
+                step=1.0,
+                format="%.2f",
                 key=f"prop_canje_{id_principal}",
-                help="Número de derechos necesarios para conseguir 1 acción nueva en esta ampliación.",
+                help="Número de derechos necesarios para conseguir 1 acción nueva en esta ampliación (admite decimales como 2,75).",
             )
 
-            # Cálculo automático completo del canje
-            acc_gratis = der_gratis // prop_canje
-            sobrantes_gratis = der_gratis % prop_canje
+            if eq_match is not None:
+                etiq_amp = eq_match.get("Ampliación") or eq_match.get("Fecha Liberación")
+                st.caption(
+                    f"✨ Proporción autocompletada desde tu tabla **Equivalencias**: `{eq_match['Empresa']}` · `{etiq_amp}` → **{eq_match['Equivalencia']}**."
+                )
+
+            # Cálculo automático completo del canje (compatible con enteros y decimales como 2,75)
+            acc_gratis = int((der_gratis / prop_canje) + 1e-9)
+            sobrantes_gratis = round(der_gratis - (acc_gratis * prop_canje), 4)
+            if abs(sobrantes_gratis) < 1e-4:
+                sobrantes_gratis = 0.0
             total_derechos = der_gratis + tot_der_comp
-            total_acciones = total_derechos // prop_canje
+            total_acciones = int((total_derechos / prop_canje) + 1e-9)
             acc_redondeo = total_acciones - acc_gratis
-            sobrantes_finales = total_derechos % prop_canje
+            sobrantes_finales = round(total_derechos - (total_acciones * prop_canje), 4)
+            if abs(sobrantes_finales) < 1e-4:
+                sobrantes_finales = 0.0
+
+            prop_txt = _fmt_num_derechos(prop_canje)
+            sobr_gr_txt = _fmt_num_derechos(sobrantes_gratis)
+            sobr_fin_txt = _fmt_num_derechos(sobrantes_finales)
 
             with st.container(border=True):
                 st.markdown("**🧮 Cálculo automático del canje:**")
                 m1, m2, m3 = st.columns(3)
                 m1.metric("Acciones Gratis (0 €)", int(acc_gratis))
                 m2.metric("Acciones Totales Obtenidas", int(total_acciones))
-                m3.metric("Derechos Sobrantes", int(sobrantes_finales))
+                m3.metric("Derechos Sobrantes", sobr_fin_txt)
 
                 if der_gratis > 0:
                     st.caption(
-                        f"Con **{der_gratis}** derechos gratis ({prop_canje}x1) obtienes **{acc_gratis}** acción(es) gratis y sobran **{sobrantes_gratis}** derechos. "
-                        f"Al sumar tus **{tot_der_comp}** derechos comprados (**{sobrantes_gratis + tot_der_comp}** derechos), obtienes **{acc_redondeo}** acción(es) adicionales, "
+                        f"Con **{der_gratis}** derechos gratis ({prop_txt}x1) obtienes **{acc_gratis}** acción(es) gratis y sobran **{sobr_gr_txt}** derechos. "
+                        f"Al sumar tus **{tot_der_comp}** derechos comprados (**{_fmt_num_derechos(sobrantes_gratis + tot_der_comp)}** derechos), obtienes **{acc_redondeo}** acción(es) adicionales, "
                         f"lo que hace un total de **{total_acciones}** acción(es) ({acc_redondeo} + {acc_gratis})."
                     )
 
                 if total_acciones > 0 and sobrantes_finales == 0:
                     st.success(f"✅ Cuadre exacto: **{total_acciones}** acción(es) nuevas en total y **0** derechos sobrantes.")
                 elif sobrantes_finales > 0:
-                    st.info(f"ℹ️ Tras obtener **{total_acciones}** acción(es) en total, sobran **{sobrantes_finales}** derechos sin canjear.")
-
-            filas_preview = []
-            fecha_sql = fecha_entrega.strftime("%Y-%m-%d")
-            if acc_gratis > 0:
-                filas_preview.append(
-                    {
-                        CV.ISIN: isin_matriz_sel,
-                        CV.TITULOS: float(acc_gratis),
-                        CV.TIPO_OPERACION: "Suscripción Liberada (Scrip)",
-                        CV.PRECIO: 0.0,
-                        CV.IMPORTE_OP: 0.0,
-                        CV.COMISION: 0.0,
-                        CV.GASTOS: 0.0,
-                        CV.TOTAL_COMISION: 0.0,
-                        CV.IMPORTE_TOTAL: 0.0,
-                        CV.FECHA_EJECUCION: fecha_sql,
-                        CV.COMISION_CAMBIO: 0.0,
-                    }
-                )
-            if acc_redondeo > 0:
-                precio_unit = round(tot_coste / acc_redondeo, 4)
+                    st.info(f"ℹ️ Tras obtener **{total_acciones}** acción(es) en total, sobran **{sobr_fin_txt}** derechos sin canjear.")
                 imp_op_final = tot_imp_op if tot_imp_op > 0 else round(tot_coste - tot_com - tot_gastos, 2)
                 filas_preview.append(
                     {
@@ -925,7 +989,7 @@ def mostrar_gestor_derechos():
                                 upd_payload = {
                                     D.ESTADO: "CERRADO",
                                     D.FECHA_ENTREGA: fecha_sql,
-                                    D.PROPORCION_CANJE: int(prop_canje),
+                                    D.PROPORCION_CANJE: int(round(prop_canje)),
                                 }
                                 if idx_id == id_principal:
                                     upd_payload.update(
@@ -938,6 +1002,12 @@ def mostrar_gestor_derechos():
                                             D.IMPORTE_VENTA_DER: 0.0,
                                         }
                                     )
+                                    if abs(prop_canje - round(prop_canje)) >= 1e-4:
+                                        nota_previa = str(fila_principal.get(D.NOTAS) or "").strip()
+                                        extra_ratio = f"Proporción exacta: {prop_txt}x1"
+                                        upd_payload[D.NOTAS] = (
+                                            f"{nota_previa} | {extra_ratio}" if nota_previa else extra_ratio
+                                        )
                                 else:
                                     upd_payload.update({D.NOTAS: f"Consolidado en cierre con ID {id_principal}"})
                                 supabase.table(Tablas.DERECHOS).update(upd_payload).eq(D.ID, idx_id).execute()
@@ -1122,6 +1192,218 @@ def mostrar_gestor_derechos():
                     st.success("🗑️ Registro eliminado.")
                     time.sleep(1)
                     st.rerun()
+
+    # -------------------------------------------------------------
+    # PESTAÑA 5: TABLA DE EQUIVALENCIAS DE DERECHOS (CONSULTA Y EDICIÓN)
+    # -------------------------------------------------------------
+    with tab_eq:
+        st.subheader("Tabla de Equivalencia de Derechos (Referencia)")
+        st.caption(
+            "Consulta, añade o modifica tus equivalencias de derechos por empresa. Además, el sistema las usará para autocompletar la proporción al cerrar ampliaciones."
+        )
+
+        if err_eq:
+            st.warning(
+                f"⚠️ Todavía no existe la tabla `{Tablas.EQUIVALENCIA_DERECHOS}` en tu Supabase (o falta alguna columna)."
+            )
+            st.info(
+                "Ejecuta el script `cargar_equivalencia_derechos.sql` en el SQL Editor de Supabase y recarga esta página."
+            )
+            st.caption(f"Detalle técnico: {err_eq}")
+        else:
+            # Catálogo combinado de empresas (tabla Empresas + las ya cargadas en EquivalenciaDerechos)
+            set_emps = set()
+            if not df_emp_sel.empty and E.NOMBRE_ING in df_emp_sel.columns:
+                set_emps.update(
+                    str(x).strip().upper() for x in df_emp_sel[E.NOMBRE_ING].dropna() if str(x).strip()
+                )
+            if not df_eq_info.empty:
+                set_emps.update(
+                    str(x).strip().upper() for x in df_eq_info["Empresa"].dropna() if str(x).strip()
+                )
+            empresas_catalogo = sorted(set_emps) if set_emps else ["IBERDROLA", "ACS", "VISCOFAN", "VIDRALA"]
+
+            if not df_eq_info.empty:
+                f_eq1, f_eq2, f_eq3 = st.columns([1.4, 1, 1.6])
+                emps_disp = ["Todas"] + sorted(df_eq_info["Empresa"].dropna().unique().tolist())
+                anios_disp = ["Todos"] + sorted(df_eq_info["Año"].dropna().unique().tolist(), reverse=True)
+                sel_emp_eq = f_eq1.selectbox("🏢 Filtrar por empresa", emps_disp, key="eq_filtro_emp")
+                sel_anio_eq = f_eq2.selectbox("📅 Filtrar por año", anios_disp, key="eq_filtro_anio")
+                txt_busq_eq = f_eq3.text_input(
+                    "🔍 Buscar ampliación o notas", placeholder="Ej. VID.D, 10.26, 2025...", key="eq_busq"
+                )
+
+                df_eq_f = df_eq_info.copy()
+                if sel_emp_eq != "Todas":
+                    df_eq_f = df_eq_f[df_eq_f["Empresa"] == sel_emp_eq]
+                if sel_anio_eq != "Todos":
+                    df_eq_f = df_eq_f[df_eq_f["Año"] == sel_anio_eq]
+                if txt_busq_eq.strip():
+                    q = txt_busq_eq.strip().lower()
+                    df_eq_f = df_eq_f[
+                        df_eq_f["Ampliación"].astype(str).str.lower().str.contains(q, na=False)
+                        | df_eq_f["Notas"].astype(str).str.lower().str.contains(q, na=False)
+                        | df_eq_f["Empresa"].astype(str).str.lower().str.contains(q, na=False)
+                    ]
+
+                cols_eq_ver = [
+                    "Fecha Liberación",
+                    "Empresa",
+                    "Ampliación",
+                    "Equivalencia",
+                    "Derechos / 1 Acción",
+                    "Notas",
+                ]
+                st.dataframe(
+                    df_eq_f[cols_eq_ver],
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "Derechos / 1 Acción": st.column_config.NumberColumn("Ratio", format="%.2f"),
+                    },
+                )
+
+                col_dl, col_cnt = st.columns([1.5, 2.5])
+                with col_dl:
+                    csv_eq = df_eq_f[cols_eq_ver].to_csv(index=False, sep=";").encode("utf-8-sig")
+                    st.download_button(
+                        label="⬇️ Descargar Equivalencias (CSV)",
+                        data=csv_eq,
+                        file_name="Equivalencia_Derechos.csv",
+                        mime="text/csv",
+                        use_container_width=True,
+                    )
+                with col_cnt:
+                    st.caption(f"Mostrando **{len(df_eq_f)}** de **{len(df_eq_info)}** ampliaciones registradas.")
+            else:
+                st.info("Todavía no hay registros en esta tabla. Añade el primero justo debajo o ejecuta el SQL de carga.")
+
+            st.markdown("---")
+
+            # Formulario para añadir una nueva equivalencia
+            with st.expander("➕ Añadir nueva equivalencia de derechos", expanded=df_eq_info.empty):
+                with st.form("form_add_equivalencia", clear_on_submit=True):
+                    c1, c2, c3 = st.columns([1, 1.4, 1])
+                    f_lib = c1.date_input("📅 Fecha liberación de derechos", value=datetime.now().date())
+                    opciones_emp_form = empresas_catalogo + ["➕ Otra empresa (escribir abajo)"]
+                    emp_sel = c2.selectbox("🏢 Empresa", opciones_emp_form)
+                    der_acc = c3.number_input(
+                        "⚖️ Derechos por 1 acción",
+                        min_value=0.01,
+                        value=20.0,
+                        step=1.0,
+                        format="%.2f",
+                        help="Ejemplo: 58 para 58x1, o 2.75 para 11 derechos = 4 acciones.",
+                    )
+
+                    c4, c5, c6 = st.columns([1.2, 1.2, 1.6])
+                    amp_add = c4.text_input("🏷️ Ampliación", placeholder="Ej. VID.D 10.26")
+                    emp_manual = c5.text_input(
+                        "✏️ Empresa manual (solo si 'Otra')",
+                        placeholder="Ej. FERROVIAL",
+                    )
+                    notas_eq = c6.text_input("📝 Notas (opcional)", placeholder="Ej. 100 der. totales -> 5 acc.")
+
+                    if st.form_submit_button("💾 Guardar equivalencia", type="primary", use_container_width=True):
+                        empresa_final = (
+                            emp_manual.strip().upper()
+                            if emp_sel == "➕ Otra empresa (escribir abajo)"
+                            else emp_sel.strip().upper()
+                        )
+                        if not empresa_final:
+                            st.warning("⚠️ Indica el nombre de la empresa.")
+                        else:
+                            try:
+                                valor_ratio = (
+                                    int(round(der_acc))
+                                    if abs(der_acc - round(der_acc)) < 1e-6
+                                    else round(float(der_acc), 4)
+                                )
+                                supabase.table(Tablas.EQUIVALENCIA_DERECHOS).insert(
+                                    {
+                                        EQ.FECHA_LIBERACION: f_lib.strftime("%Y-%m-%d"),
+                                        EQ.EMPRESA: empresa_final,
+                                        EQ.NOMBRE_AMPLIACION: amp_add.strip(),
+                                        EQ.DERECHOS_POR_ACCION: valor_ratio,
+                                        EQ.NOTAS: notas_eq.strip(),
+                                    }
+                                ).execute()
+                                st.success(
+                                    f"✅ Guardado: **{empresa_final}** ({f_lib.strftime('%Y-%m-%d')}) → **{_fmt_num_derechos(der_acc)} derechos = 1 acción**."
+                                )
+                                time.sleep(1)
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"❌ Error al guardar en `{Tablas.EQUIVALENCIA_DERECHOS}`: {e}")
+
+            # Edición / borrado rápido de registros existentes
+            if not df_eq_info.empty:
+                with st.expander("✏️ Editar o eliminar un registro"):
+                    opts_eq_edit = {}
+                    for _, r in df_eq_info.iterrows():
+                        amp_lbl = f" · {r['Ampliación']}" if r.get("Ampliación") else ""
+                        lbl = f"ID {int(r['ID'])} | {r['Fecha Liberación']} | {r['Empresa']}{amp_lbl} | {r['Equivalencia']}"
+                        opts_eq_edit[lbl] = int(r["ID"])
+
+                    sel_lbl_ed = st.selectbox("Selecciona registro:", list(opts_eq_edit.keys()), key="sel_eq_edit")
+                    id_ed = opts_eq_edit[sel_lbl_ed]
+                    fila_ed = df_eq_info[df_eq_info["ID"] == id_ed].iloc[0]
+
+                    try:
+                        f_ed_def = datetime.strptime(str(fila_ed["Fecha Liberación"]), "%Y-%m-%d").date()
+                    except Exception:
+                        f_ed_def = datetime.now().date()
+
+                    with st.form("form_edit_equivalencia"):
+                        ce1, ce2, ce3 = st.columns([1, 1.4, 1])
+                        ed_fecha = ce1.date_input("📅 Fecha liberación", value=f_ed_def)
+                        ed_emp = ce2.text_input("🏢 Empresa", value=str(fila_ed["Empresa"]))
+                        ed_der = ce3.number_input(
+                            "⚖️ Derechos / 1 acción",
+                            min_value=0.01,
+                            value=max(0.01, float(fila_ed["Derechos / 1 Acción"])),
+                            step=1.0,
+                            format="%.2f",
+                        )
+
+                        ce4, ce5 = st.columns([1.2, 2.2])
+                        ed_amp = ce4.text_input("🏷️ Ampliación", value=str(fila_ed.get("Ampliación") or ""))
+                        ed_notas = ce5.text_input("📝 Notas", value=str(fila_ed["Notas"]))
+
+                        b1, b2 = st.columns(2)
+                        guardar_ed = b1.form_submit_button("🔄 Actualizar registro", type="primary", use_container_width=True)
+                        borrar_ed = b2.form_submit_button("🗑️ Eliminar registro", use_container_width=True)
+
+                        if guardar_ed:
+                            try:
+                                valor_ratio_ed = (
+                                    int(round(ed_der))
+                                    if abs(ed_der - round(ed_der)) < 1e-6
+                                    else round(float(ed_der), 4)
+                                )
+                                supabase.table(Tablas.EQUIVALENCIA_DERECHOS).update(
+                                    {
+                                        EQ.FECHA_LIBERACION: ed_fecha.strftime("%Y-%m-%d"),
+                                        EQ.EMPRESA: ed_emp.strip().upper(),
+                                        EQ.NOMBRE_AMPLIACION: ed_amp.strip(),
+                                        EQ.DERECHOS_POR_ACCION: valor_ratio_ed,
+                                        EQ.NOTAS: ed_notas.strip(),
+                                    }
+                                ).eq(EQ.ID, id_ed).execute()
+                                st.success("✅ Registro actualizado.")
+                                time.sleep(1)
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"❌ Error al actualizar: {e}")
+
+                        if borrar_ed:
+                            try:
+                                supabase.table(Tablas.EQUIVALENCIA_DERECHOS).delete().eq(EQ.ID, id_ed).execute()
+                                st.success("🗑️ Registro eliminado.")
+                                time.sleep(1)
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"❌ Error al eliminar: {e}")
 
 
 # ==========================================
