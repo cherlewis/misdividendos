@@ -125,7 +125,6 @@ def obtener_cotizaciones_y_divisas(tickers_tuple: tuple, monedas_extra_tuple: tu
     fx_a_eur = {"EUR": 1.0}
 
     def _fetch_fx(divisa: str):
-        # Probamos primero {DIV}EUR=X (ej. USDEUR=X -> cuántos EUR vale 1 USD)
         for par, invertir in [(f"{divisa}EUR=X", False), (f"EUR{divisa}=X", True)]:
             try:
                 hist = yf.Ticker(par).history(period="5d")
@@ -158,8 +157,8 @@ def _formatear_ratio_derechos(valor: float) -> str:
 def obtener_equivalencia_derechos():
     """
     Descarga la tabla independiente EquivalenciaDerechos desde Supabase con la fecha de
-    liberación de derechos, empresa, nombre de ampliación y derechos por 1 acción
-    (admitiendo enteros y decimales como 2,75).
+    liberación de derechos, empresa, nombre de ampliación, derechos gratis recibidos
+    y derechos por 1 acción (admitiendo enteros y decimales como 2,75).
     Devuelve (df_equivalencias, error_msg).
     """
     try:
@@ -176,6 +175,7 @@ def obtener_equivalencia_derechos():
         fecha_lib = str(r.get(EQ.FECHA_LIBERACION) or "").strip()
         empresa = str(r.get(EQ.EMPRESA) or "").strip().upper()
         ampliacion = str(r.get(EQ.NOMBRE_AMPLIACION) or "").strip()
+        der_gratis = int(r.get(EQ.DERECHOS_GRATIS) or 0)
         der_x_acc = round(float(r.get(EQ.DERECHOS_POR_ACCION) or 0.0), 4)
         notas = str(r.get(EQ.NOTAS) or "").strip()
         anio = fecha_lib[:4] if len(fecha_lib) >= 4 and fecha_lib[:4].isdigit() else "Sin año"
@@ -188,6 +188,7 @@ def obtener_equivalencia_derechos():
                 "Año": anio,
                 "Empresa": empresa,
                 "Ampliación": ampliacion,
+                "Derechos Gratis": der_gratis,
                 "Derechos / 1 Acción": der_x_acc,
                 "Equivalencia": f"{ratio_txt} derechos = 1 acción" if der_x_acc > 0 else "—",
                 "Notas": notas,
