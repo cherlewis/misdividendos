@@ -83,5 +83,6 @@ class ColEquivalenciaDerechos:
     FECHA_LIBERACION = "fecha_liberacion"
     EMPRESA = "empresa"
     NOMBRE_AMPLIACION = "nombre_ampliacion"
+    DERECHOS_GRATIS = "derechos_gratis"
     DERECHOS_POR_ACCION = "derechos_por_accion"
     NOTAS = "notas"
