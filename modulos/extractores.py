@@ -175,7 +175,7 @@ def _gestionar_tabla_movimientos_cv():
                 "Empresa (Ref.)": st.column_config.TextColumn("Empresa (Catálogo)"),
                 CV.FECHA_EJECUCION: st.column_config.TextColumn("Fecha (YYYY-MM-DD)"),
                 CV.ISIN: st.column_config.TextColumn("ISIN", max_chars=12),
-                CV.TIPO_OPERACION: st.column_config.SelectColumn(
+                CV.TIPO_OPERACION: st.column_config.SelectboxColumn(
                     "Tipo Operación",
                     options=[
                         "Compra",
