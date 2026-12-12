@@ -364,27 +364,55 @@ def mostrar_dividendos_excel():
     if not archivos_div:
         return
 
-    # Catálogo de empresas para enriquecer nombre, país y ticker desde el ISIN
-    mapa_empresas = {}
+    # Catálogo de empresas para cruzar tanto por ISIN como por NombreING (cuando el PDF no trae ISIN)
+    mapa_empresas_isin = {}
+    mapa_empresas_nombre = {}
     try:
         supabase = get_supabase()
         res_emp = supabase.table(Tablas.EMPRESAS).select(cols(E.ISIN, E.NOMBRE_ING, E.PAIS)).execute()
         for r in res_emp.data or []:
             isn = str(r.get(E.ISIN) or "").strip().upper()
+            nom = str(r.get(E.NOMBRE_ING) or "").strip()
+            pais = str(r.get(E.PAIS) or "").strip()
             if isn:
-                mapa_empresas[isn] = {
-                    "empresa": str(r.get(E.NOMBRE_ING) or "").strip(),
-                    "pais": str(r.get(E.PAIS) or "").strip(),
-                }
+                mapa_empresas_isin[isn] = {"empresa": nom, "pais": pais, "isin": isn}
+            if nom:
+                clave_nom = re.sub(r"\s+", " ", nom.upper())
+                mapa_empresas_nombre[clave_nom] = {"empresa": nom, "pais": pais, "isin": isn}
+                # También indexamos sin paréntesis finales, ej. "LINEA DIRECT(LDA)" -> "LINEA DIRECT"
+                clave_sin_par = re.sub(r"\s*\([^)]*\)\s*", "", clave_nom).strip()
+                if clave_sin_par:
+                    mapa_empresas_nombre.setdefault(clave_sin_par, {"empresa": nom, "pais": pais, "isin": isn})
     except Exception:
         pass
 
+    def _buscar_empresa_catalogo(isin_val: str, valor_pdf: str) -> dict:
+        if isin_val and isin_val in mapa_empresas_isin:
+            return mapa_empresas_isin[isin_val]
+        if valor_pdf:
+            v_norm = re.sub(r"\s+", " ", valor_pdf.upper()).strip()
+            if v_norm in mapa_empresas_nombre:
+                return mapa_empresas_nombre[v_norm]
+            v_sin_par = re.sub(r"\s*\([^)]*\)\s*", "", v_norm).strip()
+            if v_sin_par in mapa_empresas_nombre:
+                return mapa_empresas_nombre[v_sin_par]
+            for k, info in mapa_empresas_nombre.items():
+                if v_sin_par and (v_sin_par in k or k in v_sin_par):
+                    return info
+        return {}
+
     def _extraer_importe_etiqueta(etiquetas: list[str], texto: str) -> float:
         for etq in etiquetas:
-            patron = etq + r"[^\d\-]{0,30}(-?\d{1,3}(?:\.\d{3})*,\d{2,4})"
-            m = re.search(patron, texto, re.IGNORECASE | re.DOTALL)
+            # 1) Etiqueta seguida del importe (ej. "Importe total bruto: 14,16 €")
+            patron_despues = etq + r"\s*:?\s*[^\d\-\n]{0,20}(-?\d{1,3}(?:\.\d{3})*,\d{2,4})\s*€?"
+            m = re.search(patron_despues, texto, re.IGNORECASE)
             if m:
                 return round(float(euro_a_numero(m.group(1))), 2)
+            # 2) Importe delante de la etiqueta en la misma línea (ej. "2,69 €  Retención:")
+            patron_antes = r"(-?\d{1,3}(?:\.\d{3})*,\d{2,4})\s*€?\s+" + etq + r"\s*:?"
+            m_ant = re.search(patron_antes, texto, re.IGNORECASE)
+            if m_ant:
+                return round(float(euro_a_numero(m_ant.group(1))), 2)
         return 0.0
 
     filas_extraidas = []
@@ -398,19 +426,28 @@ def mostrar_dividendos_excel():
                     texto_plano = "\n".join(p.extract_text() or "" for p in pdf.pages)
                     texto_comb = f"{texto_layout}\n{texto_plano}"
 
-                # 1. Fecha de abono / pago
-                fecha_str = ""
-                m_fecha_abono = re.search(
-                    r"(?:Fecha\s+(?:de\s+)?(?:abono|pago|valor|operaci[oó]n))[^\d]{0,20}(\d{2}/\d{2}/\d{4})",
-                    texto_comb,
+                # 1. Fecha valor / abono (evitando coger la fecha de emisión de cabecera si existe Fecha valor)
+                fecha_raw = ""
+                m_fecha_valor = re.search(
+                    r"Fecha\s+valor[^\n]*\n[^\d\n]{0,40}(\d{2}/\d{2}/\d{4})",
+                    texto_layout,
                     re.IGNORECASE,
                 )
-                if m_fecha_abono:
-                    fecha_raw = m_fecha_abono.group(1)
+                if not m_fecha_valor:
+                    m_fecha_valor = re.search(
+                        r"Fecha\s+(?:valor|de\s+abono|abono|pago)\s*:?\s*(\d{2}/\d{2}/\d{4})",
+                        texto_comb,
+                        re.IGNORECASE,
+                    )
+
+                if m_fecha_valor:
+                    fecha_raw = m_fecha_valor.group(1)
                 else:
                     fechas_all = re.findall(r"\b(\d{2}/\d{2}/\d{4})\b", texto_comb)
-                    fecha_raw = fechas_all[0] if fechas_all else ""
+                    # En PDFs de ING con 2 fechas, la primera suele ser emisión y la segunda Fecha valor
+                    fecha_raw = fechas_all[1] if len(fechas_all) >= 2 else (fechas_all[0] if fechas_all else "")
 
+                fecha_str = ""
                 ejercicio_fiscal = datetime.now().year
                 if fecha_raw:
                     try:
@@ -420,12 +457,32 @@ def mostrar_dividendos_excel():
                     except Exception:
                         fecha_str = fecha_raw
 
-                # 2. ISIN y Empresa
+                # 2. Extracción del campo "Valor:" (ej. "Valor: LINEA DIRECT(LDA)") e ISIN
+                valor_pdf = ""
+                m_valor = re.search(
+                    r"\bValor\s*:\s*(.+?)(?=\s+(?:Importe\s+por\s+t[ií]tulo|Mercado|N[uú]mero\s+de\s+t[ií]tulos|ISIN)\b|\n|$)",
+                    texto_layout,
+                    re.IGNORECASE,
+                )
+                if m_valor:
+                    valor_pdf = re.sub(r"\s+", " ", m_valor.group(1)).strip()
+
                 isins = re.findall(r"\b[A-Z]{2}[A-Z0-9]{10}\b", texto_comb)
                 isin_det = next((i for i in isins if "XXX" not in i), "")
-                info_emp = mapa_empresas.get(isin_det, {})
-                empresa_det = info_emp.get("empresa") or isin_det or "DESCONOCIDA"
-                pais_det = info_emp.get("pais") or ("España" if isin_det.startswith("ES") else "Extranjero")
+
+                info_emp = _buscar_empresa_catalogo(isin_det, valor_pdf)
+                if not isin_det and info_emp.get("isin"):
+                    isin_det = info_emp["isin"]
+
+                empresa_det = (
+                    info_emp.get("empresa")
+                    or valor_pdf
+                    or isin_det
+                    or "DESCONOCIDA"
+                )
+                pais_det = info_emp.get("pais") or (
+                    "España" if isin_det.startswith("ES") else ("Extranjero" if isin_det else "España")
+                )
 
                 # 3. Concepto
                 concepto_det = "DIVIDENDO"
@@ -433,40 +490,44 @@ def mostrar_dividendos_excel():
                     concepto_det = "PRIMA EMISIÓN"
                 elif re.search(r"devoluci[oó]n\s+de\s+aportaciones", texto_comb, re.IGNORECASE):
                     concepto_det = "DEVOLUCIÓN APORTACIONES"
+                elif re.search(r"abono\s+de\s+dividendos?", texto_comb, re.IGNORECASE):
+                    concepto_det = "DIVIDENDO"
 
-                # 4. Importes (priorizando totales en EUR)
+                # 4. Importes (adaptado a "Importe total bruto:", "Retención en origen", "Retención:", "Importe total neto:")
                 bruto_eur = _extraer_importe_etiqueta(
                     [
+                        r"Importe\s+total\s+bruto",
                         r"Importe\s+bruto\s+total",
                         r"Total\s+bruto",
                         r"Importe\s+bruto",
                     ],
-                    texto_comb,
+                    texto_layout,
                 )
                 ret_origen = _extraer_importe_etiqueta(
                     [
                         r"Retenci[oó]n\s+(?:en\s+)?origen",
                         r"Impuesto\s+extranjero",
                     ],
-                    texto_comb,
+                    texto_layout,
                 )
                 ret_destino = _extraer_importe_etiqueta(
                     [
                         r"Retenci[oó]n\s+(?:en\s+)?destino",
                         r"Retenci[oó]n\s+fiscal",
                         r"Retenci[oó]n\s+IRPF",
-                        r"Retenci[oó]n:",
+                        r"(?<!en\s)Retenci[oó]n",
                     ],
-                    texto_comb,
+                    texto_layout,
                 )
                 neto_eur = _extraer_importe_etiqueta(
                     [
+                        r"Importe\s+total\s+neto",
                         r"Importe\s+neto\s+total",
                         r"Total\s+a\s+abonar",
                         r"Importe\s+abonado",
                         r"Importe\s+neto",
                     ],
-                    texto_comb,
+                    texto_layout,
                 )
 
                 if neto_eur == 0.0 and bruto_eur > 0:
@@ -752,8 +813,9 @@ def mostrar_renombrador_pdfs():
     if not archivos_pdf:
         return
 
-    # Cargamos catálogo de Empresas (ISIN -> NombreING) para nombrar con precisión
+    # Cargamos catálogo de Empresas (ISIN -> NombreING y NombreING normalizado) para nombrar con precisión
     mapa_isin_nombre = {}
+    mapa_nombre_catalogo = {}
     try:
         supabase = get_supabase()
         res_emp = supabase.table(Tablas.EMPRESAS).select(cols(E.ISIN, E.NOMBRE_ING)).execute()
@@ -762,6 +824,10 @@ def mostrar_renombrador_pdfs():
             nom = str(r.get(E.NOMBRE_ING) or "").strip()
             if isn and nom:
                 mapa_isin_nombre[isn] = nom
+            if nom:
+                clave = re.sub(r"\s*\([^)]*\)\s*", "", nom.upper()).strip()
+                if clave:
+                    mapa_nombre_catalogo[clave] = nom
     except Exception:
         pass
 
@@ -781,6 +847,7 @@ def mostrar_renombrador_pdfs():
 
                 try:
                     with pdfplumber.open(io.BytesIO(bytes_pdf)) as pdf:
+                        texto_layout = "\n".join(p.extract_text(layout=True) or "" for p in pdf.pages)
                         texto = " ".join(
                             (p.extract_text(layout=True) or "") + " " + (p.extract_text() or "")
                             for p in pdf.pages
@@ -788,7 +855,7 @@ def mostrar_renombrador_pdfs():
                         texto_limpio = re.sub(r"\s+", " ", texto).strip()
 
                     # 1. Detección de tipo de operación
-                    if re.search(r"\bdividendo\b|\bcup[oó]n\b|\babono\s+de\s+dividendo\b", texto_limpio, re.IGNORECASE):
+                    if re.search(r"\bdividendo(?:s)?\b|\bcup[oó]n\b|\babono\s+de\s+dividendo", texto_limpio, re.IGNORECASE):
                         tipo_doc = "Dividendo"
                     elif re.search(r"\bcompra\b", texto_limpio, re.IGNORECASE):
                         tipo_doc = "Compra"
@@ -797,15 +864,31 @@ def mostrar_renombrador_pdfs():
                     elif re.search(r"\bderechos\b|\bsuscripci[oó]n\b", texto_limpio, re.IGNORECASE):
                         tipo_doc = "Derechos"
 
-                    # 2. Detección de fecha compacta (DD/MM/YYYY -> YYYYMMDD)
-                    match_fecha = re.search(r"\b(\d{2})/(\d{2})/(\d{4})\b", texto_limpio)
-                    if match_fecha:
-                        dia, mes, anio = match_fecha.groups()
+                    # 2. Detección de fecha compacta (priorizando Fecha valor si existe)
+                    m_fv = re.search(
+                        r"Fecha\s+valor[^\n]*\n[^\d\n]{0,40}(\d{2})/(\d{2})/(\d{4})",
+                        texto_layout,
+                        re.IGNORECASE,
+                    )
+                    if m_fv:
+                        dia, mes, anio = m_fv.groups()
                         fecha_fmt = f"{anio}{mes}{dia}"
+                    else:
+                        fechas_all = re.findall(r"\b(\d{2})/(\d{2})/(\d{4})\b", texto_limpio)
+                        if fechas_all:
+                            dia, mes, anio = fechas_all[1] if (tipo_doc == "Dividendo" and len(fechas_all) >= 2) else fechas_all[0]
+                            fecha_fmt = f"{anio}{mes}{dia}"
 
-                    # 3. Detección de ISIN y traducción a nombre de empresa
+                    # 3. Detección de ISIN, campo "Valor:" y traducción a nombre de empresa
                     isins = re.findall(r"\b[A-Z]{2}[A-Z0-9]{10}\b", texto_limpio)
                     isin_det = next((i for i in isins if "XXX" not in i), "")
+
+                    m_valor = re.search(
+                        r"\bValor\s*:\s*(.+?)(?=\s+(?:Importe\s+por\s+t[ií]tulo|Mercado|N[uú]mero\s+de\s+t[ií]tulos|ISIN)\b|\n|$)",
+                        texto_layout,
+                        re.IGNORECASE,
+                    )
+                    valor_pdf = re.sub(r"\s+", " ", m_valor.group(1)).strip() if m_valor else ""
 
                     prefijo_d = next((k for k in MAP_DERECHOS_MATRIZ if k in texto_limpio.upper()), None)
                     if prefijo_d or (isin_det and isin_det.startswith("ES06")):
@@ -815,11 +898,15 @@ def mostrar_renombrador_pdfs():
                         entidad = MAP_DERECHOS_MATRIZ[prefijo_d][0]
                     elif isin_det and isin_det in mapa_isin_nombre:
                         entidad = mapa_isin_nombre[isin_det]
+                    elif valor_pdf:
+                        v_clean = re.sub(r"\s*\([^)]*\)\s*", "", valor_pdf).strip()
+                        entidad = mapa_nombre_catalogo.get(v_clean.upper(), v_clean)
                     elif isin_det:
                         entidad = isin_det
 
                     # Formato CamelCase limpio sin espacios ni guiones (ej. ViscofanDerechos)
-                    palabras = re.sub(r"[^\w\s]", "", entidad).strip().split()
+                    entidad_sin_par = re.sub(r"\s*\([^)]*\)\s*", "", entidad)
+                    palabras = re.sub(r"[^\w\s]", "", entidad_sin_par).strip().split()
                     entidad_limpia = "".join(p.capitalize() for p in palabras) if palabras else "SinIdentificar"
                     if es_derecho and not entidad_limpia.endswith("Derechos"):
                         entidad_limpia += "Derechos"
