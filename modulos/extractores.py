@@ -699,81 +699,278 @@ def mostrar_compras_ventas():
     )
 
     if archivos_cv:
+        # Cargamos catálogo de empresas para resolver derechos y mostrar nombre de referencia
+        mapa_emp_isin = {}
+        try:
+            supabase = get_supabase()
+            res_emp = supabase.table(Tablas.EMPRESAS).select(cols(E.ISIN, E.NOMBRE_ING)).execute()
+            for r in res_emp.data or []:
+                isn = str(r.get(E.ISIN) or "").strip().upper()
+                nom = str(r.get(E.NOMBRE_ING) or "").strip()
+                if isn:
+                    mapa_emp_isin[isn] = nom
+        except Exception:
+            pass
+
+        def _extraer_campo_num(etiquetas: list[str], txt: str) -> float:
+            for etq in etiquetas:
+                m = re.search(etq + r"\s*:?\s*[^\d\-\n]{0,18}(-?\d{1,3}(?:\.\d{3})*,\d{2,4})", txt, re.IGNORECASE)
+                if m:
+                    return round(abs(float(euro_a_numero(m.group(1)))), 2)
+                m_ant = re.search(r"(-?\d{1,3}(?:\.\d{3})*,\d{2,4})\s*€?\s+" + etq + r"\s*:?", txt, re.IGNORECASE)
+                if m_ant:
+                    return round(abs(float(euro_a_numero(m_ant.group(1)))), 2)
+            return 0.0
+
         operaciones = []
         for archivo in archivos_cv:
             try:
                 with pdfplumber.open(archivo) as pdf:
-                    texto_limpio = re.sub(
-                        r"\s+",
-                        " ",
-                        (pdf.pages[0].extract_text(layout=True) or "")
-                        + " "
-                        + (pdf.pages[0].extract_text() or ""),
+                    texto_layout = "\n".join(p.extract_text(layout=True) or "" for p in pdf.pages)
+                    texto_plano = "\n".join(p.extract_text() or "" for p in pdf.pages)
+                    texto_comb = f"{texto_layout}\n{texto_plano}"
+                    texto_limpio = re.sub(r"\s+", " ", texto_comb).strip()
+
+                tipo_op = "Compra"
+                precio_ud = 0.0
+                efectivo = 0.0
+                importe_total_num = 0.0
+                titulos_num = 0.0
+
+                match_tipo = re.search(r"\b(Compra|Venta)\b\s+(?=\d)", texto_limpio, re.IGNORECASE)
+                if match_tipo:
+                    tipo_op = match_tipo.group(1).capitalize()
+                    idx = match_tipo.end()
+                    zona_cruda = texto_limpio[idx : idx + 350]
+                    zona_numeros = re.split(
+                        r"(?:ES\d{10}|\b\d{2}/\d{2}/\d{4}\b|Cuenta|Detalle|Limitada)",
+                        zona_cruda,
+                        flags=re.IGNORECASE,
+                    )[0]
+                    importes = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2,4}", zona_numeros)
+                    if len(importes) >= 2:
+                        precio_ud = round(float(euro_a_numero(importes[0])), 4)
+                        efectivo = round(float(euro_a_numero(importes[1])), 2)
+                        importe_total_num = round(float(euro_a_numero(importes[-1])), 2)
+                        if precio_ud > 0:
+                            titulos_num = float(int(round(efectivo / precio_ud)))
+
+                # Extracción de comisiones y gastos detallados
+                comision = _extraer_campo_num([r"Comisi[oó]n\s+ING", r"Comisi[oó]n\s+bolsa", r"(?<!Total\s)Comisi[oó]n"], texto_layout)
+                gastos = _extraer_campo_num([r"Gastos\s+de\s+bolsa", r"C[aá]nones", r"Gastos"], texto_layout)
+                com_cambio = _extraer_campo_num([r"Comisi[oó]n\s+cambio\s+divisa", r"Cambio\s+divisa"], texto_layout)
+                total_comision = _extraer_campo_num([r"Total\s+comisi[oó]n\s+y\s+gastos", r"Total\s+comisi[oó]n"], texto_layout)
+
+                if total_comision == 0.0:
+                    if comision > 0 or gastos > 0 or com_cambio > 0:
+                        total_comision = round(comision + gastos + com_cambio, 2)
+                    elif importe_total_num > 0 and efectivo > 0:
+                        total_comision = round(abs(importe_total_num - efectivo), 2)
+                        if comision == 0.0:
+                            comision = total_comision
+
+                if importe_total_num == 0.0 and efectivo > 0:
+                    importe_total_num = (
+                        round(efectivo - total_comision, 2)
+                        if tipo_op == "Venta"
+                        else round(efectivo + total_comision, 2)
                     )
-                    tipo_op, importe_total, titulos = "Desconocido", "0,00", "0"
-                    precio_ud = 0.0
-                    efectivo = 0.0
 
-                    match_tipo = re.search(r"\b(Compra|Venta)\b\s+(?=\d)", texto_limpio, re.IGNORECASE)
-                    if match_tipo:
-                        tipo_op = match_tipo.group(1).capitalize()
-                        idx = match_tipo.end()
-                        zona_cruda = texto_limpio[idx : idx + 300]
-                        zona_numeros = re.split(
-                            r"(?:ES\d{10}|\b\d{2}/\d{2}/\d{4}\b|Cuenta|Detalle|Limitada)",
-                            zona_cruda,
-                            flags=re.IGNORECASE,
-                        )[0]
-                        importes = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2}", zona_numeros)
-                        if len(importes) >= 2:
-                            precio_ud = euro_a_numero(importes[0])
-                            efectivo = euro_a_numero(importes[1])
-                            importe_total = importes[-1]
-                            if precio_ud > 0:
-                                titulos = str(int(round(efectivo / precio_ud)))
+                # ISIN y resolución automática de derechos (.D / ES06) a matriz
+                isins = re.findall(r"\b[A-Z]{2}[A-Z0-9]{10}\b", texto_limpio)
+                isin_raw = next((i for i in isins if "XXX" not in i), "")
+                es_derecho = False
 
-                    isins = re.findall(r"\b[A-Z]{2}[A-Z0-9]{10}\b", texto_limpio)
-                    isin = next((i for i in isins if "XXX" not in i), "Desconocido")
-                    fechas = re.findall(r"\b\d{2}/\d{2}/\d{4}\b", texto_limpio)
-                    fecha = fechas[0] if fechas else "Desconocida"
-
-                    operaciones.append(
-                        {
-                            "Archivo": archivo.name,
-                            "Tipo": tipo_op,
-                            "ISIN": isin,
-                            "Fecha": fecha,
-                            "Títulos": titulos,
-                            "Precio": precio_ud,
-                            "Importe Op.": efectivo,
-                            "Importe Total": importe_total,
-                        }
+                prefijo_d = next((k for k in MAP_DERECHOS_MATRIZ if k in texto_limpio.upper()), None)
+                if prefijo_d:
+                    empresa_nom, isin_final = MAP_DERECHOS_MATRIZ[prefijo_d]
+                    es_derecho = True
+                elif isin_raw.startswith("ES06"):
+                    es_derecho = True
+                    isin_match = next(
+                        (
+                            k
+                            for k in mapa_emp_isin
+                            if k.startswith("ES01") and len(k) >= 9 and len(isin_raw) >= 9 and k[4:9] == isin_raw[4:9]
+                        ),
+                        isin_raw,
                     )
+                    isin_final = isin_match
+                    empresa_nom = mapa_emp_isin.get(isin_final, isin_final)
+                else:
+                    isin_final = isin_raw
+                    empresa_nom = mapa_emp_isin.get(isin_final, isin_final or "Desconocida")
+
+                if es_derecho and tipo_op == "Compra":
+                    tipo_op_db = "Compra (Derechos Scrip)"
+                else:
+                    tipo_op_db = tipo_op
+
+                # Fecha de ejecución (priorizando Fecha ejecución frente a fecha de emisión)
+                m_f_ej = re.search(
+                    r"Fecha\s+(?:de\s+)?ejecuci[oó]n\s*:?\s*(\d{2}/\d{2}/\d{4})",
+                    texto_comb,
+                    re.IGNORECASE,
+                )
+                if m_f_ej:
+                    fecha_raw = m_f_ej.group(1)
+                else:
+                    fechas = re.findall(r"\b(\d{2}/\d{2}/\d{4})\b", texto_limpio)
+                    fecha_raw = fechas[0] if fechas else ""
+
+                fecha_sql = ""
+                if fecha_raw:
+                    try:
+                        fecha_sql = datetime.strptime(fecha_raw, "%d/%m/%Y").strftime("%Y-%m-%d")
+                    except Exception:
+                        fecha_sql = fecha_raw
+
+                operaciones.append(
+                    {
+                        "Guardar": True,
+                        "Archivo": archivo.name,
+                        "Empresa": empresa_nom,
+                        CV.FECHA_EJECUCION: fecha_sql,
+                        CV.ISIN: isin_final,
+                        CV.TIPO_OPERACION: tipo_op_db,
+                        CV.TITULOS: titulos_num,
+                        CV.PRECIO: precio_ud,
+                        CV.IMPORTE_OP: efectivo,
+                        CV.COMISION: comision,
+                        CV.GASTOS: gastos,
+                        CV.COMISION_CAMBIO: com_cambio,
+                        CV.TOTAL_COMISION: total_comision,
+                        CV.IMPORTE_TOTAL: importe_total_num,
+                    }
+                )
             except Exception as e:
                 st.error(f"Error procesando {archivo.name}: {e}")
 
         if operaciones:
-            st.dataframe(pd.DataFrame(operaciones), use_container_width=True, hide_index=True)
+            st.markdown("##### 👀 Revisa las operaciones extraídas antes de guardarlas en la base de datos:")
+            df_ops_edit = st.data_editor(
+                pd.DataFrame(operaciones),
+                use_container_width=True,
+                hide_index=True,
+                key="editor_pdf_compras_ventas",
+                column_config={
+                    "Guardar": st.column_config.CheckboxColumn("Guardar", default=True),
+                    "Archivo": st.column_config.TextColumn("Archivo PDF", disabled=True),
+                    "Empresa": st.column_config.TextColumn("Empresa (Ref.)", disabled=True),
+                    CV.FECHA_EJECUCION: st.column_config.TextColumn("Fecha (YYYY-MM-DD)"),
+                    CV.ISIN: st.column_config.TextColumn("ISIN Matriz"),
+                    CV.TIPO_OPERACION: st.column_config.SelectboxColumn(
+                        "Tipo Operación",
+                        options=[
+                            "Compra",
+                            "Venta",
+                            "Suscripción Liberada (Scrip)",
+                            "Compra (Derechos Scrip)",
+                        ],
+                    ),
+                    CV.TITULOS: st.column_config.NumberColumn("Títulos", format="%.4f"),
+                    CV.PRECIO: st.column_config.NumberColumn("Precio (€)", format="%.4f"),
+                    CV.IMPORTE_OP: st.column_config.NumberColumn("Importe Op. (€)", format="%.2f"),
+                    CV.COMISION: st.column_config.NumberColumn("Comisión (€)", format="%.2f"),
+                    CV.GASTOS: st.column_config.NumberColumn("Gastos (€)", format="%.2f"),
+                    CV.COMISION_CAMBIO: st.column_config.NumberColumn("Com. Cambio (€)", format="%.2f"),
+                    CV.TOTAL_COMISION: st.column_config.NumberColumn("Total Com. (€)", format="%.2f"),
+                    CV.IMPORTE_TOTAL: st.column_config.NumberColumn("Importe Total (€)", format="%.2f"),
+                },
+            )
 
-        compra = next((op for op in operaciones if op["Tipo"] == "Compra"), None)
-        venta = next((op for op in operaciones if op["Tipo"] == "Venta"), None)
+            seleccionados_cv = df_ops_edit[df_ops_edit["Guardar"] == True]
+            if st.button(
+                f"☁️ Guardar {len(seleccionados_cv)} operación(es) en `{Tablas.COMPRA_VENTA}` (comprobando duplicados)",
+                type="primary",
+                use_container_width=True,
+                disabled=seleccionados_cv.empty,
+                key="btn_guardar_cv_supabase",
+            ):
+                with st.spinner(f"Comprobando duplicados y guardando en `{Tablas.COMPRA_VENTA}`..."):
+                    try:
+                        supabase = get_supabase()
+                        res_ex = (
+                            supabase.table(Tablas.COMPRA_VENTA)
+                            .select(cols(CV.FECHA_EJECUCION, CV.ISIN, CV.TIPO_OPERACION, CV.TITULOS, CV.IMPORTE_TOTAL))
+                            .execute()
+                        )
+                        firmas_existentes = set()
+                        for r in res_ex.data or []:
+                            f_ex = str(r.get(CV.FECHA_EJECUCION) or "").strip()
+                            isn_ex = str(r.get(CV.ISIN) or "").strip().upper()
+                            tipo_ex = str(r.get(CV.TIPO_OPERACION) or "").strip().lower()
+                            tit_ex = round(float(r.get(CV.TITULOS) or 0.0), 4)
+                            imp_ex = round(float(r.get(CV.IMPORTE_TOTAL) or 0.0), 2)
+                            firmas_existentes.add(f"{f_ex}_{isn_ex}_{tipo_ex}_{tit_ex}_{imp_ex}")
+
+                        nuevos_registros = []
+                        duplicados = 0
+                        for _, row in seleccionados_cv.iterrows():
+                            f_val = str(row[CV.FECHA_EJECUCION]).strip()
+                            isn_val = str(row[CV.ISIN]).strip().upper()
+                            tipo_val = str(row[CV.TIPO_OPERACION]).strip()
+                            tit_val = round(float(row[CV.TITULOS] or 0.0), 4)
+                            imp_tot_val = round(float(row[CV.IMPORTE_TOTAL] or 0.0), 2)
+
+                            firma = f"{f_val}_{isn_val}_{tipo_val.lower()}_{tit_val}_{imp_tot_val}"
+                            if firma in firmas_existentes:
+                                duplicados += 1
+                                continue
+
+                            nuevos_registros.append(
+                                {
+                                    CV.ISIN: isn_val,
+                                    CV.TITULOS: tit_val,
+                                    CV.TIPO_OPERACION: tipo_val,
+                                    CV.PRECIO: round(float(row[CV.PRECIO] or 0.0), 4),
+                                    CV.IMPORTE_OP: round(float(row[CV.IMPORTE_OP] or 0.0), 2),
+                                    CV.COMISION: round(float(row[CV.COMISION] or 0.0), 2),
+                                    CV.GASTOS: round(float(row[CV.GASTOS] or 0.0), 2),
+                                    CV.TOTAL_COMISION: round(float(row[CV.TOTAL_COMISION] or 0.0), 2),
+                                    CV.IMPORTE_TOTAL: imp_tot_val,
+                                    CV.FECHA_EJECUCION: f_val,
+                                    CV.COMISION_CAMBIO: round(float(row[CV.COMISION_CAMBIO] or 0.0), 2),
+                                }
+                            )
+                            firmas_existentes.add(firma)
+
+                        if nuevos_registros:
+                            supabase.table(Tablas.COMPRA_VENTA).insert(nuevos_registros).execute()
+                            st.success(
+                                f"✅ Guardadas **{len(nuevos_registros)}** operación(es) en `{Tablas.COMPRA_VENTA}` "
+                                f"(omitidos **{duplicados}** duplicados ya existentes)."
+                            )
+                            st.session_state["cv_editor_version"] = st.session_state.get("cv_editor_version", 0) + 1
+                            time.sleep(1.2)
+                            st.rerun()
+                        else:
+                            st.info(
+                                f"ℹ️ No se ha insertado ningún registro: las **{duplicados}** operación(es) seleccionadas ya existían en `{Tablas.COMPRA_VENTA}`."
+                            )
+                    except Exception as e:
+                        st.error(f"❌ Error al guardar en `{Tablas.COMPRA_VENTA}`: {e}")
+
+        # Cálculo rápido opcional si se suben exactamente 1 compra y 1 venta
+        compra = next((op for op in operaciones if str(op[CV.TIPO_OPERACION]).startswith("Compra")), None)
+        venta = next((op for op in operaciones if op[CV.TIPO_OPERACION] == "Venta"), None)
 
         if compra and venta and len(archivos_cv) == 2:
-            val_adquisicion = euro_a_numero(compra["Importe Total"])
-            val_transmision = euro_a_numero(venta["Importe Total"])
+            val_adquisicion = float(compra[CV.IMPORTE_TOTAL])
+            val_transmision = float(venta[CV.IMPORTE_TOTAL])
             plusvalia = val_transmision - val_adquisicion
 
             st.markdown("---")
-            st.subheader(f"📊 Resultado Fiscal: Acciones de {compra['ISIN']}")
+            st.subheader(f"📊 Resultado Fiscal: Acciones de {compra[CV.ISIN]}")
 
             col1, col2, col3 = st.columns(3)
             with col1:
                 st.info(
-                    f"**🛒 COMPRA (Valor Adquisición - Casilla 333)**\n\nFecha: {compra['Fecha']}\n\nTítulos: **{compra['Títulos']}**\n\n**Total: {formatear_moneda(val_adquisicion)}**"
+                    f"**🛒 COMPRA (Valor Adquisición - Casilla 333)**\n\nFecha: {compra[CV.FECHA_EJECUCION]}\n\nTítulos: **{int(compra[CV.TITULOS])}**\n\n**Total: {formatear_moneda(val_adquisicion)}**"
                 )
             with col2:
                 st.success(
-                    f"**💰 VENTA (Valor Transmisión - Casillas 311/331)**\n\nFecha: {venta['Fecha']}\n\nTítulos: **{venta['Títulos']}**\n\n**Total: {formatear_moneda(val_transmision)}**"
+                    f"**💰 VENTA (Valor Transmisión - Casillas 311/331)**\n\nFecha: {venta[CV.FECHA_EJECUCION]}\n\nTítulos: **{int(venta[CV.TITULOS])}**\n\n**Total: {formatear_moneda(val_transmision)}**"
                 )
             with col3:
                 if plusvalia > 0:
