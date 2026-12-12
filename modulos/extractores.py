@@ -796,27 +796,27 @@ def mostrar_compras_ventas():
                         isin_raw,
                     )
                     isin_final = isin_match
-                    empresa_nom = mapa_emp_isin.get(isin_final, isin_final)
-                else:
-                    isin_final = isin_raw
-                    empresa_nom = mapa_emp_isin.get(isin_final, isin_final or "Desconocida")
-
-                if es_derecho and tipo_op == "Compra":
-                    tipo_op_db = "Compra (Derechos Scrip)"
-                else:
-                    tipo_op_db = tipo_op
-
-                # Fecha de ejecución (priorizando Fecha ejecución frente a fecha de emisión)
+                # Fecha de ejecución (en "Detalle de la orden", "Fecha ejecución y hora" viene seguida de DD/MM/YYYY HH:MM)
                 m_f_ej = re.search(
-                    r"Fecha\s+(?:de\s+)?ejecuci[oó]n\s*:?\s*(\d{2}/\d{2}/\d{4})",
-                    texto_comb,
+                    r"Detalle\s+de\s+la\s+orden[\s\S]{0,250}?\b(\d{2}/\d{2}/\d{4})\s+\d{2}:\d{2}",
+                    texto_layout,
                     re.IGNORECASE,
                 )
+                if not m_f_ej:
+                    m_f_ej = re.search(
+                        r"Fecha\s+(?:de\s+)?ejecuci[oó]n(?:\s+y\s+hora)?\s*:?[\s\S]{0,120}?\b(\d{2}/\d{2}/\d{4})\b",
+                        texto_layout,
+                        re.IGNORECASE,
+                    )
+                if not m_f_ej:
+                    m_f_ej = re.search(r"\b(\d{2}/\d{2}/\d{4})\s+\d{2}:\d{2}\b", texto_limpio)
+
                 if m_f_ej:
                     fecha_raw = m_f_ej.group(1)
                 else:
                     fechas = re.findall(r"\b(\d{2}/\d{2}/\d{4})\b", texto_limpio)
-                    fecha_raw = fechas[0] if fechas else ""
+                    # En ING la primera fecha suele ser la de emisión del PDF y la segunda la de la orden
+                    fecha_raw = fechas[1] if len(fechas) >= 2 else (fechas[0] if fechas else "")
 
                 fecha_sql = ""
                 if fecha_raw:
@@ -1049,31 +1049,31 @@ def mostrar_renombrador_pdfs():
                             (p.extract_text(layout=True) or "") + " " + (p.extract_text() or "")
                             for p in pdf.pages
                         )
-                        texto_limpio = re.sub(r"\s+", " ", texto).strip()
-
-                    # 1. Detección de tipo de operación
-                    if re.search(r"\bdividendo(?:s)?\b|\bcup[oó]n\b|\babono\s+de\s+dividendo", texto_limpio, re.IGNORECASE):
-                        tipo_doc = "Dividendo"
-                    elif re.search(r"\bcompra\b", texto_limpio, re.IGNORECASE):
-                        tipo_doc = "Compra"
-                    elif re.search(r"\bventa\b", texto_limpio, re.IGNORECASE):
-                        tipo_doc = "Venta"
-                    elif re.search(r"\bderechos\b|\bsuscripci[oó]n\b", texto_limpio, re.IGNORECASE):
-                        tipo_doc = "Derechos"
-
-                    # 2. Detección de fecha compacta (priorizando Fecha valor si existe)
+                    # 2. Detección de fecha compacta (priorizando Fecha valor en dividendos y Fecha ejecución en compras/ventas)
                     m_fv = re.search(
                         r"Fecha\s+valor[^\n]*\n[^\d\n]{0,40}(\d{2})/(\d{2})/(\d{4})",
+                        texto_layout,
+                        re.IGNORECASE,
+                    )
+                    m_fe = re.search(
+                        r"Detalle\s+de\s+la\s+orden[\s\S]{0,250}?\b(\d{2})/(\d{2})/(\d{4})\s+\d{2}:\d{2}",
+                        texto_layout,
+                        re.IGNORECASE,
+                    ) or re.search(
+                        r"Fecha\s+(?:de\s+)?ejecuci[oó]n(?:\s+y\s+hora)?\s*:?[\s\S]{0,120}?\b(\d{2})/(\d{2})/(\d{4})\b",
                         texto_layout,
                         re.IGNORECASE,
                     )
                     if m_fv:
                         dia, mes, anio = m_fv.groups()
                         fecha_fmt = f"{anio}{mes}{dia}"
+                    elif m_fe:
+                        dia, mes, anio = m_fe.groups()
+                        fecha_fmt = f"{anio}{mes}{dia}"
                     else:
                         fechas_all = re.findall(r"\b(\d{2})/(\d{2})/(\d{4})\b", texto_limpio)
                         if fechas_all:
-                            dia, mes, anio = fechas_all[1] if (tipo_doc == "Dividendo" and len(fechas_all) >= 2) else fechas_all[0]
+                            dia, mes, anio = fechas_all[1] if len(fechas_all) >= 2 else fechas_all[0]
                             fecha_fmt = f"{anio}{mes}{dia}"
 
                     # 3. Detección de ISIN, campo "Valor:" y traducción a nombre de empresa
