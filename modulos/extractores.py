@@ -510,8 +510,9 @@ def mostrar_renombrador_pdfs():
                 bytes_pdf = archivo.read()
                 nombre_nuevo = archivo.name
                 tipo_doc = "Documento"
-                fecha_fmt = "0000-00-00"
-                entidad = "SIN_IDENTIFICAR"
+                fecha_fmt = "00000000"
+                entidad = "SinIdentificar"
+                es_derecho = False
 
                 try:
                     with pdfplumber.open(io.BytesIO(bytes_pdf)) as pdf:
@@ -531,35 +532,39 @@ def mostrar_renombrador_pdfs():
                     elif re.search(r"\bderechos\b|\bsuscripci[oó]n\b", texto_limpio, re.IGNORECASE):
                         tipo_doc = "Derechos"
 
-                    # 2. Detección de fecha (DD/MM/YYYY -> YYYY-MM-DD)
+                    # 2. Detección de fecha compacta (DD/MM/YYYY -> YYYYMMDD)
                     match_fecha = re.search(r"\b(\d{2})/(\d{2})/(\d{4})\b", texto_limpio)
                     if match_fecha:
                         dia, mes, anio = match_fecha.groups()
-                        fecha_fmt = f"{anio}-{mes}-{dia}"
+                        fecha_fmt = f"{anio}{mes}{dia}"
 
                     # 3. Detección de ISIN y traducción a nombre de empresa
                     isins = re.findall(r"\b[A-Z]{2}[A-Z0-9]{10}\b", texto_limpio)
                     isin_det = next((i for i in isins if "XXX" not in i), "")
 
-                    if isin_det:
-                        if isin_det in mapa_isin_nombre:
-                            entidad = mapa_isin_nombre[isin_det]
-                        else:
-                            # Comprobar si es derecho (.D / ES06) y resolver matriz
-                            prefijo_d = next((k for k in MAP_DERECHOS_MATRIZ if k in texto_limpio.upper()), None)
-                            if prefijo_d:
-                                entidad = f"{MAP_DERECHOS_MATRIZ[prefijo_d][0]}_DERECHOS"
-                            else:
-                                entidad = isin_det
+                    prefijo_d = next((k for k in MAP_DERECHOS_MATRIZ if k in texto_limpio.upper()), None)
+                    if prefijo_d or (isin_det and isin_det.startswith("ES06")):
+                        es_derecho = True
 
-                    # Limpieza de caracteres no válidos para nombre de archivo
-                    entidad_limpia = re.sub(r"[^\w\s-]", "", entidad).strip().replace(" ", "_")
-                    base_nombre = f"{fecha_fmt}_{tipo_doc}_{entidad_limpia}"
+                    if prefijo_d:
+                        entidad = MAP_DERECHOS_MATRIZ[prefijo_d][0]
+                    elif isin_det and isin_det in mapa_isin_nombre:
+                        entidad = mapa_isin_nombre[isin_det]
+                    elif isin_det:
+                        entidad = isin_det
+
+                    # Formato CamelCase limpio sin espacios ni guiones (ej. ViscofanDerechos)
+                    palabras = re.sub(r"[^\w\s]", "", entidad).strip().split()
+                    entidad_limpia = "".join(p.capitalize() for p in palabras) if palabras else "SinIdentificar"
+                    if es_derecho and not entidad_limpia.endswith("Derechos"):
+                        entidad_limpia += "Derechos"
+
+                    base_nombre = f"{fecha_fmt}-{tipo_doc}{entidad_limpia}"
 
                     # Evitar colisiones si hay dos operaciones iguales en el mismo día
                     contador = nombres_usados.get(base_nombre, 0) + 1
                     nombres_usados[base_nombre] = contador
-                    sufijo = f"_{contador}" if contador > 1 else ""
+                    sufijo = f"-{contador}" if contador > 1 else ""
                     nombre_nuevo = f"{base_nombre}{sufijo}.pdf"
 
                 except Exception as e:
