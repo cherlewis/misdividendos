@@ -354,6 +354,271 @@ def mostrar_dividendos_excel():
         unsafe_allow_html=True,
     )
 
+    archivos_div = st.file_uploader(
+        "Sube tus PDFs de dividendos de ING aquí",
+        type=["pdf"],
+        accept_multiple_files=True,
+        key="uploader_dividendos_excel",
+    )
+
+    if not archivos_div:
+        return
+
+    # Catálogo de empresas para enriquecer nombre, país y ticker desde el ISIN
+    mapa_empresas = {}
+    try:
+        supabase = get_supabase()
+        res_emp = supabase.table(Tablas.EMPRESAS).select(cols(E.ISIN, E.NOMBRE_ING, E.PAIS)).execute()
+        for r in res_emp.data or []:
+            isn = str(r.get(E.ISIN) or "").strip().upper()
+            if isn:
+                mapa_empresas[isn] = {
+                    "empresa": str(r.get(E.NOMBRE_ING) or "").strip(),
+                    "pais": str(r.get(E.PAIS) or "").strip(),
+                }
+    except Exception:
+        pass
+
+    def _extraer_importe_etiqueta(etiquetas: list[str], texto: str) -> float:
+        for etq in etiquetas:
+            patron = etq + r"[^\d\-]{0,30}(-?\d{1,3}(?:\.\d{3})*,\d{2,4})"
+            m = re.search(patron, texto, re.IGNORECASE | re.DOTALL)
+            if m:
+                return round(float(euro_a_numero(m.group(1))), 2)
+        return 0.0
+
+    filas_extraidas = []
+    errores_lectura = []
+
+    with st.spinner("Extrayendo datos de los justificantes de dividendos..."):
+        for archivo in archivos_div:
+            try:
+                with pdfplumber.open(archivo) as pdf:
+                    texto_layout = "\n".join(p.extract_text(layout=True) or "" for p in pdf.pages)
+                    texto_plano = "\n".join(p.extract_text() or "" for p in pdf.pages)
+                    texto_comb = f"{texto_layout}\n{texto_plano}"
+
+                # 1. Fecha de abono / pago
+                fecha_str = ""
+                m_fecha_abono = re.search(
+                    r"(?:Fecha\s+(?:de\s+)?(?:abono|pago|valor|operaci[oó]n))[^\d]{0,20}(\d{2}/\d{2}/\d{4})",
+                    texto_comb,
+                    re.IGNORECASE,
+                )
+                if m_fecha_abono:
+                    fecha_raw = m_fecha_abono.group(1)
+                else:
+                    fechas_all = re.findall(r"\b(\d{2}/\d{2}/\d{4})\b", texto_comb)
+                    fecha_raw = fechas_all[0] if fechas_all else ""
+
+                ejercicio_fiscal = datetime.now().year
+                if fecha_raw:
+                    try:
+                        dt_f = datetime.strptime(fecha_raw, "%d/%m/%Y")
+                        fecha_str = dt_f.strftime("%Y-%m-%d")
+                        ejercicio_fiscal = dt_f.year
+                    except Exception:
+                        fecha_str = fecha_raw
+
+                # 2. ISIN y Empresa
+                isins = re.findall(r"\b[A-Z]{2}[A-Z0-9]{10}\b", texto_comb)
+                isin_det = next((i for i in isins if "XXX" not in i), "")
+                info_emp = mapa_empresas.get(isin_det, {})
+                empresa_det = info_emp.get("empresa") or isin_det or "DESCONOCIDA"
+                pais_det = info_emp.get("pais") or ("España" if isin_det.startswith("ES") else "Extranjero")
+
+                # 3. Concepto
+                concepto_det = "DIVIDENDO"
+                if re.search(r"prima\s+de\s+emisi[oó]n", texto_comb, re.IGNORECASE):
+                    concepto_det = "PRIMA EMISIÓN"
+                elif re.search(r"devoluci[oó]n\s+de\s+aportaciones", texto_comb, re.IGNORECASE):
+                    concepto_det = "DEVOLUCIÓN APORTACIONES"
+
+                # 4. Importes (priorizando totales en EUR)
+                bruto_eur = _extraer_importe_etiqueta(
+                    [
+                        r"Importe\s+bruto\s+total",
+                        r"Total\s+bruto",
+                        r"Importe\s+bruto",
+                    ],
+                    texto_comb,
+                )
+                ret_origen = _extraer_importe_etiqueta(
+                    [
+                        r"Retenci[oó]n\s+(?:en\s+)?origen",
+                        r"Impuesto\s+extranjero",
+                    ],
+                    texto_comb,
+                )
+                ret_destino = _extraer_importe_etiqueta(
+                    [
+                        r"Retenci[oó]n\s+(?:en\s+)?destino",
+                        r"Retenci[oó]n\s+fiscal",
+                        r"Retenci[oó]n\s+IRPF",
+                        r"Retenci[oó]n:",
+                    ],
+                    texto_comb,
+                )
+                neto_eur = _extraer_importe_etiqueta(
+                    [
+                        r"Importe\s+neto\s+total",
+                        r"Total\s+a\s+abonar",
+                        r"Importe\s+abonado",
+                        r"Importe\s+neto",
+                    ],
+                    texto_comb,
+                )
+
+                if neto_eur == 0.0 and bruto_eur > 0:
+                    neto_eur = round(bruto_eur - abs(ret_origen) - abs(ret_destino), 2)
+
+                filas_extraidas.append(
+                    {
+                        "Guardar": True,
+                        "Archivo": archivo.name,
+                        "fecha": fecha_str,
+                        "empresa": empresa_det.upper(),
+                        "concepto": concepto_det,
+                        "pais": pais_det,
+                        "isin": isin_det,
+                        "bruto_ing": round(abs(bruto_eur), 2),
+                        "ret_origen_ing": round(abs(ret_origen), 2),
+                        "ret_destino_ing": round(abs(ret_destino), 2),
+                        "neto_ing": round(abs(neto_eur), 2),
+                        "ejercicio_fiscal": int(ejercicio_fiscal),
+                    }
+                )
+            except Exception as e:
+                errores_lectura.append(f"{archivo.name}: {e}")
+
+    if errores_lectura:
+        for err in errores_lectura:
+            st.warning(f"⚠️ No se pudo procesar `{err}`")
+
+    if not filas_extraidas:
+        return
+
+    df_div_res = pd.DataFrame(filas_extraidas)
+
+    # KPIs rápidos del lote subido
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("PDFs Procesados", len(df_div_res))
+    k2.metric("Total Bruto (€)", formatear_moneda(df_div_res["bruto_ing"].sum()))
+    k3.metric("Total Retenciones (€)", formatear_moneda((df_div_res["ret_origen_ing"] + df_div_res["ret_destino_ing"]).sum()))
+    k4.metric("Total Neto Abonado (€)", formatear_moneda(df_div_res["neto_ing"].sum()))
+
+    st.markdown("##### 👀 Revisa y edita los dividendos extraídos antes de exportar o guardar:")
+    df_div_editado = st.data_editor(
+        df_div_res,
+        use_container_width=True,
+        hide_index=True,
+        key="editor_dividendos_pdf",
+        column_config={
+            "Guardar": st.column_config.CheckboxColumn("Guardar", default=True),
+            "Archivo": st.column_config.TextColumn("Archivo PDF", disabled=True),
+            "fecha": st.column_config.TextColumn("Fecha Abono"),
+            "empresa": st.column_config.TextColumn("Empresa"),
+            "concepto": st.column_config.TextColumn("Concepto"),
+            "pais": st.column_config.TextColumn("País"),
+            "isin": st.column_config.TextColumn("ISIN"),
+            "bruto_ing": st.column_config.NumberColumn("Bruto (€)", format="%.2f €"),
+            "ret_origen_ing": st.column_config.NumberColumn("Ret. Origen (€)", format="%.2f €"),
+            "ret_destino_ing": st.column_config.NumberColumn("Ret. Destino (€)", format="%.2f €"),
+            "neto_ing": st.column_config.NumberColumn("Neto (€)", format="%.2f €"),
+            "ejercicio_fiscal": st.column_config.NumberColumn("Año Fiscal", format="%d"),
+        },
+    )
+
+    col_exp1, col_exp2, col_exp3 = st.columns(3)
+
+    # 1. Descarga a Excel (.xlsx)
+    with col_exp1:
+        excel_buffer = io.BytesIO()
+        cols_export = [c for c in df_div_editado.columns if c not in ("Guardar", "Archivo")]
+        with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
+            df_div_editado[cols_export].to_excel(writer, index=False, sheet_name="Dividendos_ING")
+        excel_buffer.seek(0)
+        st.download_button(
+            label="📊 Descargar Excel (.xlsx)",
+            data=excel_buffer.getvalue(),
+            file_name=f"Dividendos_ING_{datetime.now().strftime('%Y%m%d')}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
+
+    # 2. Descarga a CSV
+    with col_exp2:
+        csv_bytes = df_div_editado[cols_export].to_csv(index=False, sep=";").encode("utf-8-sig")
+        st.download_button(
+            label="📄 Descargar CSV",
+            data=csv_bytes,
+            file_name=f"Dividendos_ING_{datetime.now().strftime('%Y%m%d')}.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+
+    # 3. Guardar seleccionados en Supabase (MovimientosDividendos)
+    with col_exp3:
+        seleccionados = df_div_editado[df_div_editado["Guardar"] == True]
+        if st.button(
+            f"☁️ Guardar {len(seleccionados)} en BD",
+            type="primary",
+            use_container_width=True,
+            disabled=seleccionados.empty,
+            key="btn_guardar_divs_supabase",
+        ):
+            try:
+                supabase = get_supabase()
+                res_ex = (
+                    supabase.table(Tablas.DIVIDENDOS)
+                    .select("fecha, isin, bruto_ing, neto_ing")
+                    .execute()
+                )
+                firmas_existentes = {
+                    f"{r.get('fecha')}_{str(r.get('isin') or '').upper()}_{round(float(r.get('bruto_ing') or 0), 2)}_{round(float(r.get('neto_ing') or 0), 2)}"
+                    for r in (res_ex.data or [])
+                }
+
+                nuevos_registros = []
+                duplicados = 0
+                for _, row in seleccionados.iterrows():
+                    f_val = str(row["fecha"]).strip()
+                    isin_val = str(row["isin"]).strip().upper()
+                    bruto_val = round(float(row["bruto_ing"] or 0), 2)
+                    neto_val = round(float(row["neto_ing"] or 0), 2)
+                    firma = f"{f_val}_{isin_val}_{bruto_val}_{neto_val}"
+
+                    if firma in firmas_existentes:
+                        duplicados += 1
+                        continue
+
+                    nuevos_registros.append(
+                        {
+                            "fecha": f_val,
+                            "empresa": str(row["empresa"]).strip().upper(),
+                            "concepto": str(row["concepto"]).strip().upper(),
+                            "pais": str(row["pais"]).strip(),
+                            "isin": isin_val,
+                            "bruto_ing": bruto_val,
+                            "ret_origen_ing": round(float(row["ret_origen_ing"] or 0), 2),
+                            "ret_destino_ing": round(float(row["ret_destino_ing"] or 0), 2),
+                            "neto_ing": neto_val,
+                            "ejercicio_fiscal": int(row["ejercicio_fiscal"]),
+                        }
+                    )
+                    firmas_existentes.add(firma)
+
+                if nuevos_registros:
+                    supabase.table(Tablas.DIVIDENDOS).insert(nuevos_registros).execute()
+                    st.success(
+                        f"✅ Guardados **{len(nuevos_registros)}** dividendos en `{Tablas.DIVIDENDOS}` "
+                        f"(omitidos {duplicados} duplicados)."
+                    )
+                else:
+                    st.info(f"ℹ️ Todos los registros seleccionados ({duplicados}) ya existían en `{Tablas.DIVIDENDOS}`.")
+            except Exception as e:
+                st.error(f"❌ Error al guardar en `{Tablas.DIVIDENDOS}`: {e}")
+
 
 ### ==========================================
 ### 🛒 EXTRACTOR DE COMPRAS Y VENTAS (CON INTEGRACIÓN DE DERECHOS)
