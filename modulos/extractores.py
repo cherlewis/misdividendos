@@ -477,6 +477,117 @@ def mostrar_renombrador_pdfs():
         unsafe_allow_html=True,
     )
 
+    archivos_pdf = st.file_uploader(
+        "Sube tus PDFs de ING para renombrar",
+        type=["pdf"],
+        accept_multiple_files=True,
+        key="uploader_renombrador_pdfs",
+    )
+
+    if not archivos_pdf:
+        return
+
+    # Cargamos catálogo de Empresas (ISIN -> NombreING) para nombrar con precisión
+    mapa_isin_nombre = {}
+    try:
+        supabase = get_supabase()
+        res_emp = supabase.table(Tablas.EMPRESAS).select(cols(E.ISIN, E.NOMBRE_ING)).execute()
+        for r in res_emp.data or []:
+            isn = str(r.get(E.ISIN) or "").strip().upper()
+            nom = str(r.get(E.NOMBRE_ING) or "").strip()
+            if isn and nom:
+                mapa_isin_nombre[isn] = nom
+    except Exception:
+        pass
+
+    resultados = []
+    nombres_usados = {}
+    zip_buffer = io.BytesIO()
+
+    with st.spinner("Analizando PDFs y preparando nombres estandarizados..."):
+        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+            for archivo in archivos_pdf:
+                bytes_pdf = archivo.read()
+                nombre_nuevo = archivo.name
+                tipo_doc = "Documento"
+                fecha_fmt = "0000-00-00"
+                entidad = "SIN_IDENTIFICAR"
+
+                try:
+                    with pdfplumber.open(io.BytesIO(bytes_pdf)) as pdf:
+                        texto = " ".join(
+                            (p.extract_text(layout=True) or "") + " " + (p.extract_text() or "")
+                            for p in pdf.pages
+                        )
+                        texto_limpio = re.sub(r"\s+", " ", texto).strip()
+
+                    # 1. Detección de tipo de operación
+                    if re.search(r"\bdividendo\b|\bcup[oó]n\b|\babono\s+de\s+dividendo\b", texto_limpio, re.IGNORECASE):
+                        tipo_doc = "Dividendo"
+                    elif re.search(r"\bcompra\b", texto_limpio, re.IGNORECASE):
+                        tipo_doc = "Compra"
+                    elif re.search(r"\bventa\b", texto_limpio, re.IGNORECASE):
+                        tipo_doc = "Venta"
+                    elif re.search(r"\bderechos\b|\bsuscripci[oó]n\b", texto_limpio, re.IGNORECASE):
+                        tipo_doc = "Derechos"
+
+                    # 2. Detección de fecha (DD/MM/YYYY -> YYYY-MM-DD)
+                    match_fecha = re.search(r"\b(\d{2})/(\d{2})/(\d{4})\b", texto_limpio)
+                    if match_fecha:
+                        dia, mes, anio = match_fecha.groups()
+                        fecha_fmt = f"{anio}-{mes}-{dia}"
+
+                    # 3. Detección de ISIN y traducción a nombre de empresa
+                    isins = re.findall(r"\b[A-Z]{2}[A-Z0-9]{10}\b", texto_limpio)
+                    isin_det = next((i for i in isins if "XXX" not in i), "")
+
+                    if isin_det:
+                        if isin_det in mapa_isin_nombre:
+                            entidad = mapa_isin_nombre[isin_det]
+                        else:
+                            # Comprobar si es derecho (.D / ES06) y resolver matriz
+                            prefijo_d = next((k for k in MAP_DERECHOS_MATRIZ if k in texto_limpio.upper()), None)
+                            if prefijo_d:
+                                entidad = f"{MAP_DERECHOS_MATRIZ[prefijo_d][0]}_DERECHOS"
+                            else:
+                                entidad = isin_det
+
+                    # Limpieza de caracteres no válidos para nombre de archivo
+                    entidad_limpia = re.sub(r"[^\w\s-]", "", entidad).strip().replace(" ", "_")
+                    base_nombre = f"{fecha_fmt}_{tipo_doc}_{entidad_limpia}"
+
+                    # Evitar colisiones si hay dos operaciones iguales en el mismo día
+                    contador = nombres_usados.get(base_nombre, 0) + 1
+                    nombres_usados[base_nombre] = contador
+                    sufijo = f"_{contador}" if contador > 1 else ""
+                    nombre_nuevo = f"{base_nombre}{sufijo}.pdf"
+
+                except Exception as e:
+                    tipo_doc = f"Error ({e})"
+
+                zf.writestr(nombre_nuevo, bytes_pdf)
+                resultados.append(
+                    {
+                        "Archivo Original": archivo.name,
+                        "Tipo Detectado": tipo_doc,
+                        "Fecha": fecha_fmt,
+                        "Nuevo Nombre": nombre_nuevo,
+                    }
+                )
+
+    st.success(f"✅ Se han procesado **{len(resultados)}** archivo(s) correctamente.")
+    st.dataframe(pd.DataFrame(resultados), use_container_width=True, hide_index=True)
+
+    zip_buffer.seek(0)
+    st.download_button(
+        label=f"📦 Descargar {len(resultados)} PDF(s) renombrados (.ZIP)",
+        data=zip_buffer.getvalue(),
+        file_name=f"PDFs_ING_Renombrados_{datetime.now().strftime('%Y%m%d_%H%M')}.zip",
+        mime="application/zip",
+        type="primary",
+        use_container_width=True,
+    )
+
 
 ### ==========================================
 ### 📄 EXTRACTOR INFORME FISCAL ING
