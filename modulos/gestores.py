@@ -68,7 +68,8 @@ def _buscar_equivalencia_sugerida(df_eq: pd.DataFrame, empresa: str, fecha_compr
 
 def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
     """
-    Lee PDFs de operaciones de ING y extrae compras/ventas de derechos resueltas al ISIN matriz.
+    Lee PDFs de operaciones de ING (tanto formato moderno como formato clásico 2021-2023)
+    y extrae compras/ventas de derechos resueltas al ISIN matriz.
     Devuelve: (datos_extraidos, archivos_no_derecho, archivos_fallidos, debug_info)
     """
     datos_extraidos = []
@@ -107,10 +108,10 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
             isin_op = next((i for i in isins if "XXX" not in i), "")
 
             prefijo_d = next(
-                (k for k in MAP_DERECHOS_MATRIZ if re.search(r"\b" + re.escape(k) + r"\b", texto_limpio.upper())),
+                (k for k in MAP_DERECHOS_MATRIZ if re.search(r"\b" + re.escape(k) + r"(?:\b|\.)", texto_limpio.upper())),
                 None,
             )
-            tiene_sufijo_d = bool(re.search(r"\b[A-Z]{2,6}\.D\b", texto_limpio.upper()))
+            tiene_sufijo_d = bool(re.search(r"\b[A-Z]{2,6}\.D(?:\b|\.)", texto_limpio.upper()))
             es_derecho = bool(
                 prefijo_d or tiene_sufijo_d or isin_op.startswith("ES06") or "DERECHO" in texto_limpio.upper()
             )
@@ -119,7 +120,10 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
                 archivos_no_derecho.append(f"{archivo.name} ({isin_op or 'Sin ISIN derecho'})")
                 continue
 
-            match_op = re.search(r"\b(Compra|Venta)\b", texto_limpio, re.IGNORECASE)
+            # Ignoramos "compra / venta" de la cabecera y buscamos la operación real seguida de un número (Precio)
+            match_op = re.search(r"(?<!/\s)\b(Compra|Venta)\b\s+(?=\d)", texto_limpio, re.IGNORECASE)
+            if not match_op:
+                match_op = re.search(r"(?<!/\s)\b(Compra|Venta)\b(?!\s*/)", texto_limpio, re.IGNORECASE)
             if not match_op:
                 archivos_fallidos.append(f"{archivo.name} (no se detecta si es Compra o Venta)")
                 continue
@@ -130,15 +134,15 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
                 idx_isin = texto_limpio.index(isin_op)
                 texto_antes = texto_limpio[max(0, idx_isin - 120) : idx_isin].strip()
 
-            # Capturamos el nombre completo de la ampliación tal como viene en ING (ej. "VIS.D 11.26" o "IBE.D")
+            # Captura tanto "VIS.D 11.26" como "IBE.D.07-23" o "IBE.D"
             m_amp_full = re.search(
-                r"\b([A-Z]{2,6}\.D(?:\s+\d{1,2}[\./]\d{2,4})?)\b",
+                r"\b([A-Z]{2,6}\.D(?:[\.\s]+\d{1,2}[\./-]\d{2,4})?)\b",
                 texto_limpio.upper(),
             )
             nombre_ampliacion = m_amp_full.group(1) if m_amp_full else (prefijo_d or "Ampliación")
 
             bloque_importes = ""
-            m_zona = re.search(r"\b(Compra|Venta)\b\s+([\s\S]{0,320})", texto_limpio, re.IGNORECASE)
+            m_zona = re.search(r"(?<!/\s)\b(Compra|Venta)\b\s+([\s\S]{0,320})", texto_limpio, re.IGNORECASE)
             if m_zona:
                 bloque_importes = re.split(
                     r"(?:Detalle\s+de\s+la\s+orden|Cuenta\s+de\s+(?:cargo|abono)|Podr[aá]\s+solicitar)",
@@ -154,14 +158,20 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
             gastos = 0.0
             coste_total = 0.0
 
+            es_formato_clasico = bool(re.search(r"Comisi[oó]n\s+compra\s*/\s*venta", texto_limpio, re.IGNORECASE))
+
             if len(importes_detectados) >= 6:
-                # Orden ING: [0]=Precio, [1]=Importe op., [2]=Comisión ING, [3]=Gastos bolsa, [4]=Impuestos, [-1]=Importe total
                 precio_ud = round(float(euro_a_numero(importes_detectados[0])), 4)
                 importe_op = round(float(euro_a_numero(importes_detectados[1])), 2)
                 comision = round(float(euro_a_numero(importes_detectados[2])), 2)
-                gastos_bolsa = float(euro_a_numero(importes_detectados[3]))
-                impuestos = float(euro_a_numero(importes_detectados[4]))
-                gastos = round(gastos_bolsa + impuestos, 2)
+                if es_formato_clasico:
+                    # Formato clásico ING: [2]=Comisión, [3]=Gastos bolsa/Impuestos, [4]=Coste total (com+gastos), [-1]=Importe total
+                    gastos = round(float(euro_a_numero(importes_detectados[3])), 2)
+                else:
+                    # Formato moderno ING: [2]=Comisión ING, [3]=Gastos bolsa, [4]=Impuestos, [-1]=Importe total
+                    gastos_bolsa = float(euro_a_numero(importes_detectados[3]))
+                    impuestos = float(euro_a_numero(importes_detectados[4]))
+                    gastos = round(gastos_bolsa + impuestos, 2)
                 coste_total = round(float(euro_a_numero(importes_detectados[-1])), 2)
             elif len(importes_detectados) >= 5:
                 precio_ud = round(float(euro_a_numero(importes_detectados[0])), 4)
@@ -175,11 +185,11 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
                 coste_total = round(float(euro_a_numero(importes_detectados[-1])), 2)
                 comision = round(abs(coste_total - importe_op), 2)
 
-            # Detección robusta del número de derechos (en ING aparece justo antes de "VIS.D ... ES06..." o tras "Nº de títulos")
+            # Detección del número de derechos
             num_derechos = 0
             if texto_antes:
                 m_qty_antes_val = re.search(
-                    r"(?:Importe\s+total|\b)\s*(\d+(?:\.\d{3})*)\s+[A-Z]{2,6}\.D\b",
+                    r"(?:Importe\s+total|\b)\s*(\d+(?:\.\d{3})*)\s+[A-Z]{2,6}\.D(?:\b|\.)",
                     texto_antes,
                     re.IGNORECASE,
                 )
@@ -187,7 +197,6 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
                     num_derechos = int(m_qty_antes_val.group(1).replace(".", ""))
                 else:
                     nums_antes = re.findall(r"\b(\d+(?:\.\d{3})*)\b", texto_antes)
-                    # Filtramos números largos como IBAN o números de orden (> 8 dígitos)
                     candidatos = [int(n.replace(".", "")) for n in nums_antes if len(n.replace(".", "")) <= 7]
                     if candidatos:
                         num_derechos = candidatos[-1]
@@ -264,7 +273,7 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
             if not isin_matriz:
                 isin_matriz = isin_op
             if not empresa_matriz:
-                empresa_matriz = mapa_emp_isin.get(isin_matriz, {}).get("NombreING") or nombre_ampliacion.replace(".D", "")
+                empresa_matriz = mapa_emp_isin.get(isin_matriz, {}).get("NombreING") or nombre_ampliacion.split(".D")[0]
 
             debug_info.append(
                 {
