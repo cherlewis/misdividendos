@@ -403,13 +403,13 @@ def mostrar_dividendos_excel():
 
     def _extraer_importe_etiqueta(etiquetas: list[str], texto: str) -> float:
         for etq in etiquetas:
-            # 1) Etiqueta seguida del importe (ej. "Importe total bruto: 14,16 €")
-            patron_despues = etq + r"\s*:?\s*[^\d\-\n]{0,20}(-?\d{1,3}(?:\.\d{3})*,\d{2,4})\s*€?"
+            # 1) Etiqueta seguida del importe (ej. "Retención: | 7,73 €" o "Importe total bruto: 40,70 €")
+            patron_despues = etq + r"\s*:?\s*[\|\s€$]*(-?\d{1,3}(?:\.\d{3})*,\d{2,4})\s*€?"
             m = re.search(patron_despues, texto, re.IGNORECASE)
             if m:
                 return round(float(euro_a_numero(m.group(1))), 2)
-            # 2) Importe delante de la etiqueta en la misma línea (ej. "2,69 €  Retención:")
-            patron_antes = r"(-?\d{1,3}(?:\.\d{3})*,\d{2,4})\s*€?\s+" + etq + r"\s*:?"
+            # 2) Importe delante de la etiqueta en la misma línea (ej. "2,69 € | Retención:")
+            patron_antes = r"(-?\d{1,3}(?:\.\d{3})*,\d{2,4})\s*€?[\|\s]+" + etq + r"\s*:?"
             m_ant = re.search(patron_antes, texto, re.IGNORECASE)
             if m_ant:
                 return round(float(euro_a_numero(m_ant.group(1))), 2)
@@ -515,9 +515,10 @@ def mostrar_dividendos_excel():
                         r"Retenci[oó]n\s+(?:en\s+)?destino",
                         r"Retenci[oó]n\s+fiscal",
                         r"Retenci[oó]n\s+IRPF",
-                        r"(?<!en\s)Retenci[oó]n",
+                        r"(?<!en\s)(?<!en\s\s)Retenci[oó]n\s*:",
+                        r"(?<!en\s)Retenci[oó]n(?!\s+en\s+origen)",
                     ],
-                    texto_layout,
+                    texto_comb,
                 )
                 neto_eur = _extraer_importe_etiqueta(
                     [
@@ -532,6 +533,11 @@ def mostrar_dividendos_excel():
 
                 if neto_eur == 0.0 and bruto_eur > 0:
                     neto_eur = round(bruto_eur - abs(ret_origen) - abs(ret_destino), 2)
+                elif ret_destino == 0.0 and bruto_eur > 0 and neto_eur > 0:
+                    # Respaldo matemático: si hay diferencia entre bruto y neto tras descontar retención origen, es retención destino (19% IRPF en España)
+                    dif_ret = round(bruto_eur - neto_eur - abs(ret_origen), 2)
+                    if dif_ret > 0:
+                        ret_destino = dif_ret
 
                 filas_extraidas.append(
                     {
