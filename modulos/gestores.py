@@ -120,19 +120,21 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
                 archivos_no_derecho.append(f"{archivo.name} ({isin_op or 'Sin ISIN derecho'})")
                 continue
 
-            # Ignoramos "compra / venta" de la cabecera y buscamos la operación real seguida de un número (Precio)
-            match_op = re.search(r"(?<!/\s)\b(Compra|Venta)\b\s+(?=\d)", texto_limpio, re.IGNORECASE)
+            # Anclamos la búsqueda a partir del ISIN de la fila de datos para evitar las cabeceras de columna
+            texto_antes = ""
+            texto_desde_isin = texto_limpio
+            if isin_op and isin_op in texto_limpio:
+                idx_isin = texto_limpio.index(isin_op)
+                texto_antes = texto_limpio[max(0, idx_isin - 120) : idx_isin].strip()
+                texto_desde_isin = texto_limpio[idx_isin:]
+
+            match_op = re.search(r"\b(Compra|Venta)\b\s+(?=\d)", texto_desde_isin, re.IGNORECASE)
             if not match_op:
-                match_op = re.search(r"(?<!/\s)\b(Compra|Venta)\b(?!\s*/)", texto_limpio, re.IGNORECASE)
+                match_op = re.search(r"\b(Compra|Venta)\b\s+(?=\d)", texto_limpio, re.IGNORECASE)
             if not match_op:
                 archivos_fallidos.append(f"{archivo.name} (no se detecta si es Compra o Venta)")
                 continue
             tipo_op = match_op.group(1).capitalize()
-
-            texto_antes = ""
-            if isin_op and isin_op in texto_limpio:
-                idx_isin = texto_limpio.index(isin_op)
-                texto_antes = texto_limpio[max(0, idx_isin - 120) : idx_isin].strip()
 
             # Captura tanto "VIS.D 11.26" como "IBE.D.07-23" o "IBE.D"
             m_amp_full = re.search(
@@ -141,14 +143,13 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
             )
             nombre_ampliacion = m_amp_full.group(1) if m_amp_full else (prefijo_d or "Ampliación")
 
-            bloque_importes = ""
-            m_zona = re.search(r"(?<!/\s)\b(Compra|Venta)\b\s+([\s\S]{0,320})", texto_limpio, re.IGNORECASE)
-            if m_zona:
-                bloque_importes = re.split(
-                    r"(?:Detalle\s+de\s+la\s+orden|Cuenta\s+de\s+(?:cargo|abono)|Podr[aá]\s+solicitar)",
-                    m_zona.group(2),
-                    flags=re.IGNORECASE,
-                )[0].strip()
+            # Extraemos el bloque numérico inmediatamente posterior a Compra/Venta en la fila del ISIN
+            zona_post_op = match_op.string[match_op.end() : match_op.end() + 260]
+            bloque_importes = re.split(
+                r"(?:Detalle\s+de\s+la\s+orden|Cuenta\s+de\s+(?:cargo|abono)|Podr[aá]\s+solicitar|Titular)",
+                zona_post_op,
+                flags=re.IGNORECASE,
+            )[0].strip()
 
             importes_detectados = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2,4}", bloque_importes)
 
