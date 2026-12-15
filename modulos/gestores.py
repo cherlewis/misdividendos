@@ -146,12 +146,12 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
             # Extraemos el bloque numérico inmediatamente posterior a Compra/Venta en la fila del ISIN
             zona_post_op = match_op.string[match_op.end() : match_op.end() + 260]
             bloque_importes = re.split(
-                r"(?:Detalle\s+de\s+la\s+orden|Cuenta\s+de\s+(?:cargo|abono)|Podr[aá]\s+solicitar|Titular)",
+                r"(?:ES\d{2}\s*\d{4}|Detalle\s+de\s+la\s+orden|Cuenta\s+de\s+(?:cargo|abono)|Podr[aá]\s+solicitar|Titular)",
                 zona_post_op,
                 flags=re.IGNORECASE,
             )[0].strip()
 
-            importes_detectados = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2,4}", bloque_importes)
+            importes_detectados = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2,4}", bloque_importes)[:6]
 
             precio_ud = 0.0
             importe_op = 0.0
