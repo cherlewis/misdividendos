@@ -997,6 +997,10 @@ def mostrar_compras_ventas():
                     texto_plano = "\n".join(p.extract_text() or "" for p in pdf.pages)
                     texto_comb = f"{texto_layout}\n{texto_plano}"
                     texto_limpio = re.sub(r"\s+", " ", texto_comb).strip()
+
+                isins = re.findall(r"\b[A-Z]{2}[A-Z0-9]{10}\b", texto_limpio)
+                isin_raw = next((i for i in isins if "XXX" not in i), "")
+
                 # Selector de plantilla: Clásica (04/21, 11/22, "Coste total*" o "Comisión compra / venta") vs Moderna (07/23+)
                 es_plantilla_clasica = bool(
                     re.search(
