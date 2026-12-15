@@ -73,6 +73,8 @@ def _gestionar_tabla_movimientos_cv():
             CV.TIPO_OPERACION,
             CV.TITULOS,
             CV.PRECIO,
+            "Divisa",
+            "TipoCambio",
             CV.IMPORTE_OP,
             CV.COMISION,
             CV.GASTOS,
@@ -186,6 +188,11 @@ def _gestionar_tabla_movimientos_cv():
                 ),
                 CV.TITULOS: st.column_config.NumberColumn("Títulos", min_value=0.0, step=1.0, format="%.4f"),
                 CV.PRECIO: st.column_config.NumberColumn("Precio", min_value=0.0, step=0.0001, format="%.4f"),
+                "Divisa": st.column_config.SelectboxColumn(
+                    "Divisa",
+                    options=["EUR", "USD", "GBP", "CHF", "CAD", "SEK", "NOK", "DKK"],
+                ),
+                "TipoCambio": st.column_config.NumberColumn("Tipo Cambio", min_value=0.0, step=0.0001, format="%.4f"),
                 CV.IMPORTE_OP: st.column_config.NumberColumn("Importe Op. (€)", step=0.01, format="%.2f"),
                 CV.COMISION: st.column_config.NumberColumn("Comisión (€)", step=0.01, format="%.2f"),
                 CV.GASTOS: st.column_config.NumberColumn("Gastos (€)", step=0.01, format="%.2f"),
@@ -303,6 +310,8 @@ def _gestionar_tabla_movimientos_cv():
                     payload.setdefault(CV.FECHA_EJECUCION, datetime.now().strftime("%Y-%m-%d"))
                     payload.setdefault(CV.TITULOS, 0.0)
                     payload.setdefault(CV.PRECIO, 0.0)
+                    payload.setdefault("Divisa", "EUR")
+                    payload.setdefault("TipoCambio", 1.0)
                     payload.setdefault(CV.IMPORTE_OP, 0.0)
                     payload.setdefault(CV.COMISION, 0.0)
                     payload.setdefault(CV.GASTOS, 0.0)
@@ -830,17 +839,25 @@ def mostrar_compras_ventas():
 
                         # En divisa extranjera NO se puede dividir efectivo EUR entre precio USD/GBP; leemos Nº de títulos del PDF
                         m_tit_ext = re.search(
-                            r"N[ºo°]\s+de\s+t[ií]tulos[\s\S]{0,140}?\b(\d+(?:\.\d{3})*)\b",
-                            texto_layout,
+                            r"\b(\d+(?:\.\d{3})*)\s+Limitada\b",
+                            texto_limpio,
                             re.IGNORECASE,
                         )
                         if not m_tit_ext:
                             m_tit_ext = re.search(
-                                r"\b(\d+(?:\.\d{3})*)\s+[A-Z]{2}[A-Z0-9]{10}\b",
-                                texto_limpio,
+                                r"\b(\d+(?:\.\d{3})*)\s*\|?\s*[A-Z]{2}[A-Z0-9]{10}\b",
+                                texto_comb,
+                            )
+                        if not m_tit_ext:
+                            m_tit_ext = re.search(
+                                r"N[ºo°]\s+de\s+t[ií]tulos[\s\S]{0,260}?\b(\d+(?:\.\d{3})*)\s+(?:Limitada|Mercado|Por\s+lo\s+mejor)",
+                                texto_layout,
+                                re.IGNORECASE,
                             )
                         if m_tit_ext:
                             titulos_num = float(int(m_tit_ext.group(1).replace(".", "")))
+                        elif precio_ud > 0 and efectivo > 0 and tipo_cambio > 0:
+                            titulos_num = float(int(round((efectivo / tipo_cambio) / precio_ud)))
                     else:
                         # Flujo original intacto para operaciones en EUR
                         importes = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2,4}", zona_numeros)[:6]
@@ -1070,6 +1087,8 @@ def mostrar_compras_ventas():
                                     CV.TITULOS: tit_val,
                                     CV.TIPO_OPERACION: tipo_val,
                                     CV.PRECIO: round(float(row[CV.PRECIO] or 0.0), 4),
+                                    "Divisa": str(row.get("Divisa") or "EUR").strip().upper(),
+                                    "TipoCambio": round(float(row.get("TipoCambio") or 1.0), 6),
                                     CV.IMPORTE_OP: round(float(row[CV.IMPORTE_OP] or 0.0), 2),
                                     CV.COMISION: round(float(row[CV.COMISION] or 0.0), 2),
                                     CV.GASTOS: round(float(row[CV.GASTOS] or 0.0), 2),
@@ -1082,7 +1101,17 @@ def mostrar_compras_ventas():
                             firmas_existentes.add(firma)
 
                         if nuevos_registros:
-                            supabase.table(Tablas.COMPRA_VENTA).insert(nuevos_registros).execute()
+                            try:
+                                supabase.table(Tablas.COMPRA_VENTA).insert(nuevos_registros).execute()
+                            except Exception as ins_err:
+                                # Respaldo si aún no se han creado las columnas Divisa / TipoCambio en Supabase
+                                if "Divisa" in str(ins_err) or "TipoCambio" in str(ins_err):
+                                    for reg_sin_div in nuevos_registros:
+                                        reg_sin_div.pop("Divisa", None)
+                                        reg_sin_div.pop("TipoCambio", None)
+                                    supabase.table(Tablas.COMPRA_VENTA).insert(nuevos_registros).execute()
+                                else:
+                                    raise ins_err
                             st.success(
                                 f"✅ Guardadas **{len(nuevos_registros)}** operación(es) en `{Tablas.COMPRA_VENTA}` "
                                 f"(omitidos **{duplicados}** duplicados ya existentes)."
