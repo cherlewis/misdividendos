@@ -796,12 +796,14 @@ def mostrar_compras_ventas():
                     importe_total_num = round(float(euro_a_numero(importes[-1])), 2)
 
             if es_divisa_ext:
-                # En TOP BREXT OL 11/22, el cambio aparece en Detalle de la orden sin 'EUR' detrás (ej. "0,928")
+                # En TOP BREXT OL 11/22, el cambio aparece sin 'EUR' detrás (ej. "0,922") y a veces como "Cambio / EUR"
                 m_tc = re.search(
-                    r"Cambio\s+[A-Z]{3}\s*/\s*EUR[\s\S]{0,120}?\b(0,\d{2,6}|1,\d{2,6})\b",
+                    r"(?:Cambio(?:\s+[A-Z]{3})?\s*/\s*EUR|Fecha\s+precio[\s\S]{0,60}?\d{2}:\d{2})[\s\S]{0,120}?\b(0,\d{2,6}|1,\d{2,6})\b",
                     texto_layout,
                     re.IGNORECASE,
                 )
+                if not m_tc:
+                    m_tc = re.search(r"\b(0,\d{3,6}|1,\d{3,6})\b", texto_layout)
                 if m_tc:
                     tipo_cambio = round(float(euro_a_numero(m_tc.group(1))), 6)
 
@@ -995,13 +997,13 @@ def mostrar_compras_ventas():
                     texto_plano = "\n".join(p.extract_text() or "" for p in pdf.pages)
                     texto_comb = f"{texto_layout}\n{texto_plano}"
                     texto_limpio = re.sub(r"\s+", " ", texto_comb).strip()
-
-                isins = re.findall(r"\b[A-Z]{2}[A-Z0-9]{10}\b", texto_limpio)
-                isin_raw = next((i for i in isins if "XXX" not in i), "")
-
-                # Selector de plantilla: Clásica (04/21, 11/22 o cabecera "Comisión compra / venta") vs Moderna (07/23+)
+                # Selector de plantilla: Clásica (04/21, 11/22, "Coste total*" o "Comisión compra / venta") vs Moderna (07/23+)
                 es_plantilla_clasica = bool(
-                    re.search(r"TOP\s+BR(?:EXT\s+OL)?\s+(?:04/21|11/22)|Comisi[oó]n\s+compra\s*/\s*venta", texto_limpio, re.IGNORECASE)
+                    re.search(
+                        r"T\s*OP\s*BR\s*(?:EXT\s*OL)?\s*(?:04/21|11/22)|Comisi[oó]n\s+compra\s*/\s*venta|Coste\s+total\*",
+                        texto_limpio,
+                        re.IGNORECASE,
+                    )
                 )
                 plantilla_detectada = "Clásica (pre-07/23)" if es_plantilla_clasica else "Moderna (07/23+)"
 
