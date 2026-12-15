@@ -1001,12 +1001,42 @@ def mostrar_compras_ventas():
                 isins = re.findall(r"\b[A-Z]{2}[A-Z0-9]{10}\b", texto_limpio)
                 isin_raw = next((i for i in isins if "XXX" not in i), "")
 
-                # Selector de plantilla: Clásica (04/21, 11/22, "Coste total*" o "Comisión compra / venta") vs Moderna (07/23+)
-                es_plantilla_clasica = bool(
-                    re.search(
-                        r"T\s*OP\s*BR\s*(?:EXT\s*OL)?\s*(?:04/21|11/22)|Comisi[oó]n\s+compra\s*/\s*venta|Coste\s+total\*",
-                        texto_limpio,
+                # Fecha de ejecución (en "Detalle de la orden", "Fecha ejecución y hora" viene seguida de DD/MM/YYYY HH:MM)
+                m_f_ej = re.search(
+                    r"Detalle\s+de\s+la\s+orden[\s\S]{0,250}?\b(\d{2}/\d{2}/\d{4})\s+\d{2}:\d{2}",
+                    texto_layout,
+                    re.IGNORECASE,
+                )
+                if not m_f_ej:
+                    m_f_ej = re.search(
+                        r"Fecha\s+(?:de\s+)?ejecuci[oó]n(?:\s+y\s+hora)?\s*:?[\s\S]{0,120}?\b(\d{2}/\d{2}/\d{4})\b",
+                        texto_layout,
                         re.IGNORECASE,
+                    )
+                if not m_f_ej:
+                    m_f_ej = re.search(r"\b(\d{2}/\d{2}/\d{4})\s+\d{2}:\d{2}\b", texto_limpio)
+
+                if m_f_ej:
+                    fecha_raw = m_f_ej.group(1)
+                else:
+                    fechas = re.findall(r"\b(\d{2}/\d{2}/\d{4})\b", texto_limpio)
+                    fecha_raw = fechas[1] if len(fechas) >= 2 else (fechas[0] if fechas else "")
+
+                fecha_sql = ""
+                if fecha_raw:
+                    try:
+                        fecha_sql = datetime.strptime(fecha_raw, "%d/%m/%Y").strftime("%Y-%m-%d")
+                    except Exception:
+                        fecha_sql = fecha_raw
+
+                # Selector de plantilla: Clásica (anterior a julio 2023, código 04/21 o 11/22, o columna "Efectivo" sin "Importe operación")
+                es_fecha_pre_jul23 = bool(re.match(r"^\d{4}-\d{2}-\d{2}$", fecha_sql) and fecha_sql < "2023-07-01")
+                es_plantilla_clasica = bool(
+                    es_fecha_pre_jul23
+                    or re.search(r"\b(?:04/21|11/22)\b|Coste\s+total\*", texto_limpio, re.IGNORECASE)
+                    or (
+                        re.search(r"\bEfectivo\b", texto_limpio, re.IGNORECASE)
+                        and not re.search(r"Importe\s+operaci[oó]n", texto_limpio, re.IGNORECASE)
                     )
                 )
                 plantilla_detectada = "Clásica (pre-07/23)" if es_plantilla_clasica else "Moderna (07/23+)"
@@ -1083,35 +1113,6 @@ def mostrar_compras_ventas():
                     if (es_derecho and tipo_op == "Compra")
                     else tipo_op
                 )
-
-                # Fecha de ejecución (en "Detalle de la orden", "Fecha ejecución y hora" viene seguida de DD/MM/YYYY HH:MM)
-                m_f_ej = re.search(
-                    r"Detalle\s+de\s+la\s+orden[\s\S]{0,250}?\b(\d{2}/\d{2}/\d{4})\s+\d{2}:\d{2}",
-                    texto_layout,
-                    re.IGNORECASE,
-                )
-                if not m_f_ej:
-                    m_f_ej = re.search(
-                        r"Fecha\s+(?:de\s+)?ejecuci[oó]n(?:\s+y\s+hora)?\s*:?[\s\S]{0,120}?\b(\d{2}/\d{2}/\d{4})\b",
-                        texto_layout,
-                        re.IGNORECASE,
-                    )
-                if not m_f_ej:
-                    m_f_ej = re.search(r"\b(\d{2}/\d{2}/\d{4})\s+\d{2}:\d{2}\b", texto_limpio)
-
-                if m_f_ej:
-                    fecha_raw = m_f_ej.group(1)
-                else:
-                    fechas = re.findall(r"\b(\d{2}/\d{2}/\d{4})\b", texto_limpio)
-                    # En ING la primera fecha suele ser la de emisión del PDF y la segunda la de la orden
-                    fecha_raw = fechas[1] if len(fechas) >= 2 else (fechas[0] if fechas else "")
-
-                fecha_sql = ""
-                if fecha_raw:
-                    try:
-                        fecha_sql = datetime.strptime(fecha_raw, "%d/%m/%Y").strftime("%Y-%m-%d")
-                    except Exception:
-                        fecha_sql = fecha_raw
 
                 operaciones.append(
                     {
