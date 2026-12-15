@@ -838,26 +838,22 @@ def mostrar_compras_ventas():
                                 com_cambio = round(centrales[3], 2)
 
                         # En divisa extranjera NO se puede dividir efectivo EUR entre precio USD/GBP; leemos Nº de títulos del PDF
-                        m_tit_ext = re.search(
-                            r"\b(\d+(?:\.\d{3})*)\s+Limitada\b",
+                        tramos_det = re.findall(
+                            r"\b(\d+(?:\.\d{3})*)\s+(?:Limitada|Mercado|Por\s+lo\s+mejor)\b",
                             texto_limpio,
                             re.IGNORECASE,
                         )
-                        if not m_tit_ext:
+                        if tramos_det:
+                            titulos_num = float(sum(int(t.replace(".", "")) for t in tramos_det))
+                        else:
                             m_tit_ext = re.search(
                                 r"\b(\d+(?:\.\d{3})*)\s*\|?\s*[A-Z]{2}[A-Z0-9]{10}\b",
                                 texto_comb,
                             )
-                        if not m_tit_ext:
-                            m_tit_ext = re.search(
-                                r"N[ºo°]\s+de\s+t[ií]tulos[\s\S]{0,260}?\b(\d+(?:\.\d{3})*)\s+(?:Limitada|Mercado|Por\s+lo\s+mejor)",
-                                texto_layout,
-                                re.IGNORECASE,
-                            )
-                        if m_tit_ext:
-                            titulos_num = float(int(m_tit_ext.group(1).replace(".", "")))
-                        elif precio_ud > 0 and efectivo > 0 and tipo_cambio > 0:
-                            titulos_num = float(int(round((efectivo / tipo_cambio) / precio_ud)))
+                            if m_tit_ext:
+                                titulos_num = float(int(m_tit_ext.group(1).replace(".", "")))
+                            elif precio_ud > 0 and efectivo > 0 and tipo_cambio > 0:
+                                titulos_num = float(int(round((efectivo / tipo_cambio) / precio_ud)))
                     else:
                         # Flujo original intacto para operaciones en EUR
                         importes = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2,4}", zona_numeros)[:6]
