@@ -838,9 +838,10 @@ def mostrar_compras_ventas():
                                 com_cambio = round(centrales[3], 2)
 
                         # En divisa extranjera NO se puede dividir efectivo EUR entre precio USD/GBP; leemos Nº de títulos del PDF
+                        # Usamos texto_layout (una sola pasada del PDF) para no duplicar líneas al sumar tramos
                         tramos_det = re.findall(
                             r"\b(\d+(?:\.\d{3})*)\s+(?:Limitada|Mercado|Por\s+lo\s+mejor)\b",
-                            texto_limpio,
+                            texto_layout,
                             re.IGNORECASE,
                         )
                         if tramos_det:
@@ -848,7 +849,7 @@ def mostrar_compras_ventas():
                         else:
                             m_tit_ext = re.search(
                                 r"\b(\d+(?:\.\d{3})*)\s*\|?\s*[A-Z]{2}[A-Z0-9]{10}\b",
-                                texto_comb,
+                                texto_layout,
                             )
                             if m_tit_ext:
                                 titulos_num = float(int(m_tit_ext.group(1).replace(".", "")))
