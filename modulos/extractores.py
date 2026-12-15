@@ -740,6 +740,10 @@ def mostrar_compras_ventas():
                 tipo_op = "Compra"
                 precio_ud = 0.0
                 efectivo = 0.0
+                comision = 0.0
+                gastos = 0.0
+                com_cambio = 0.0
+                total_comision = 0.0
                 importe_total_num = 0.0
                 titulos_num = 0.0
 
@@ -749,21 +753,46 @@ def mostrar_compras_ventas():
                     idx = match_tipo.end()
                     zona_cruda = texto_limpio[idx : idx + 350]
                     zona_numeros = re.split(
-                        r"(?:ES\d{10}|\b\d{2}/\d{2}/\d{4}\b|Cuenta|Detalle|Limitada)",
+                        r"(?:ES\d{2}\s*\d{4}|Detalle\s+de\s+la\s+orden|Cuenta\s+de\s+(?:cargo|abono)|Limitada)",
                         zona_cruda,
                         flags=re.IGNORECASE,
                     )[0]
-                    importes = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2,4}", zona_numeros)
-                    if len(importes) >= 2:
+                    importes = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2,4}", zona_numeros)[:6]
+                    es_formato_clasico = bool(re.search(r"Comisi[oó]n\s+compra\s*/\s*venta", texto_limpio, re.IGNORECASE))
+
+                    if len(importes) >= 6:
+                        precio_ud = round(float(euro_a_numero(importes[0])), 4)
+                        efectivo = round(float(euro_a_numero(importes[1])), 2)
+                        comision = round(float(euro_a_numero(importes[2])), 2)
+                        if es_formato_clasico:
+                            # Formato clásico: [2]=Comisión, [3]=Gastos bolsa/Impuestos, [4]=Coste total, [-1]=Importe total
+                            gastos = round(float(euro_a_numero(importes[3])), 2)
+                        else:
+                            # Formato moderno: [2]=Comisión ING, [3]=Gastos bolsa, [4]=Impuestos, [-1]=Importe total
+                            gastos = round(
+                                float(euro_a_numero(importes[3])) + float(euro_a_numero(importes[4])),
+                                2,
+                            )
+                        importe_total_num = round(float(euro_a_numero(importes[-1])), 2)
+                    elif len(importes) >= 5:
+                        precio_ud = round(float(euro_a_numero(importes[0])), 4)
+                        efectivo = round(float(euro_a_numero(importes[1])), 2)
+                        comision = round(float(euro_a_numero(importes[2])), 2)
+                        gastos = round(float(euro_a_numero(importes[3])), 2)
+                        importe_total_num = round(float(euro_a_numero(importes[-1])), 2)
+                    elif len(importes) >= 2:
                         precio_ud = round(float(euro_a_numero(importes[0])), 4)
                         efectivo = round(float(euro_a_numero(importes[1])), 2)
                         importe_total_num = round(float(euro_a_numero(importes[-1])), 2)
-                        if precio_ud > 0:
-                            titulos_num = float(int(round(efectivo / precio_ud)))
 
-                # Extracción de comisiones y gastos detallados
-                comision = _extraer_campo_num([r"Comisi[oó]n\s+ING", r"Comisi[oó]n\s+bolsa", r"(?<!Total\s)Comisi[oó]n"], texto_layout)
-                gastos = _extraer_campo_num([r"Gastos\s+de\s+bolsa", r"C[aá]nones", r"Gastos"], texto_layout)
+                    if precio_ud > 0 and efectivo > 0:
+                        titulos_num = float(int(round(efectivo / precio_ud)))
+
+                # Respaldo por etiquetas si algún campo quedó a 0 y aparece explícito
+                if comision == 0.0:
+                    comision = _extraer_campo_num([r"Comisi[oó]n\s+de\s+ING", r"Comisi[oó]n\s+ING", r"Comisi[oó]n\s+bolsa", r"(?<!Total\s)Comisi[oó]n"], texto_layout)
+                if gastos == 0.0:
+                    gastos = _extraer_campo_num([r"Gastos\s+de\s+bolsa", r"C[aá]nones", r"Gastos"], texto_layout)
                 com_cambio = _extraer_campo_num([r"Comisi[oó]n\s+cambio\s+divisa", r"Cambio\s+divisa"], texto_layout)
                 total_comision = _extraer_campo_num([r"Total\s+comisi[oó]n\s+y\s+gastos", r"Total\s+comisi[oó]n"], texto_layout)
 
