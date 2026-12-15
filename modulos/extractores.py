@@ -737,6 +737,255 @@ def mostrar_compras_ventas():
                     return round(abs(float(euro_a_numero(m_ant.group(1)))), 2)
             return 0.0
 
+        def _parsear_cv_ing_clasico(texto_layout: str, texto_limpio: str, isin_raw: str) -> dict:
+            """
+            Parser exclusivo para plantillas clásicas de ING anteriores a julio 2023
+            (ej. 'TOP BROL 04/21', 'TOP BREXT OL 11/22').
+            """
+            tipo_op = "Compra"
+            precio_ud = 0.0
+            efectivo = 0.0
+            comision = 0.0
+            gastos = 0.0
+            com_cambio = 0.0
+            importe_total_num = 0.0
+            titulos_num = 0.0
+            tipo_cambio = 1.0
+            divisa_op = "EUR"
+
+            m_div_ext = re.search(
+                r"\b\d{1,3}(?:\.\d{3})*,\d{2,4}\s*(USD|GBP|CHF|CAD|SEK|NOK|DKK|JPY)\b",
+                texto_limpio,
+            )
+            es_divisa_ext = bool(m_div_ext or re.search(r"TOP\s+BREXT|Cambio\s+[A-Z]{3}\s*/\s*EUR", texto_limpio, re.IGNORECASE))
+            if m_div_ext:
+                divisa_op = m_div_ext.group(1).upper()
+
+            # Anclar siempre tras el ISIN para no capturar 'compra / venta' de la cabecera de columna
+            texto_desde_isin = texto_limpio
+            texto_antes_isin = ""
+            if isin_raw and isin_raw in texto_limpio:
+                idx_i = texto_limpio.index(isin_raw)
+                texto_antes_isin = texto_limpio[max(0, idx_i - 120) : idx_i]
+                texto_desde_isin = texto_limpio[idx_i:]
+
+            zona_numeros = ""
+            importes = []
+            match_tipo = re.search(r"\b(Compra|Venta)\b\s+(?=\d)", texto_desde_isin, re.IGNORECASE)
+            if match_tipo:
+                tipo_op = match_tipo.group(1).capitalize()
+                idx = match_tipo.end()
+                zona_cruda = texto_desde_isin[idx : idx + 320]
+                zona_numeros = re.split(
+                    r"(?:ES\d{2}\s*\d{4}|Detalle\s+de\s+la\s+orden|Cuenta\s+de\s+(?:cargo|abono)|Titular|Operaciones\s+Cuenta)",
+                    zona_cruda,
+                    flags=re.IGNORECASE,
+                )[0].strip()
+
+                # En 04/21 y 11/22 siempre hay 6 importes: Precio, Efectivo, Comisión, Gastos bolsa/Impuestos, Coste total*, Importe total
+                importes = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2,4}", zona_numeros)[:6]
+                if len(importes) >= 6:
+                    precio_ud = round(float(euro_a_numero(importes[0])), 4)
+                    efectivo = round(float(euro_a_numero(importes[1])), 2)
+                    comision = round(float(euro_a_numero(importes[2])), 2)
+                    gastos = round(float(euro_a_numero(importes[3])), 2)
+                    importe_total_num = round(float(euro_a_numero(importes[-1])), 2)
+                elif len(importes) >= 2:
+                    precio_ud = round(float(euro_a_numero(importes[0])), 4)
+                    efectivo = round(float(euro_a_numero(importes[1])), 2)
+                    importe_total_num = round(float(euro_a_numero(importes[-1])), 2)
+
+            if es_divisa_ext:
+                # En TOP BREXT OL 11/22, el cambio aparece en Detalle de la orden sin 'EUR' detrás (ej. "0,928")
+                m_tc = re.search(
+                    r"Cambio\s+[A-Z]{3}\s*/\s*EUR[\s\S]{0,120}?\b(0,\d{2,6}|1,\d{2,6})\b",
+                    texto_layout,
+                    re.IGNORECASE,
+                )
+                if m_tc:
+                    tipo_cambio = round(float(euro_a_numero(m_tc.group(1))), 6)
+
+            # Títulos: sumamos tramos en Detalle de la orden si hay varios, o leemos Nº de títulos / antes del ISIN
+            tramos_det = re.findall(
+                r"\b(\d+(?:\.\d{3})*)\s+(?:Limitada|A\s+mercado|Mercado|Por\s+lo\s+mejor)\b",
+                texto_layout,
+                re.IGNORECASE,
+            )
+            if tramos_det:
+                titulos_num = float(sum(int(t.replace(".", "")) for t in tramos_det))
+            else:
+                m_ntit = re.search(r"N[ºo°]\s+de\s+t[ií]tulos[\s\S]{0,100}?\b(\d+(?:\.\d{3})*)\b", texto_layout, re.IGNORECASE)
+                if m_ntit:
+                    titulos_num = float(int(m_ntit.group(1).replace(".", "")))
+                elif texto_antes_isin:
+                    nums_pre = re.findall(r"\b(\d+(?:\.\d{3})*)\b", texto_antes_isin)
+                    cands = [int(n.replace(".", "")) for n in nums_pre if len(n.replace(".", "")) <= 6]
+                    if cands:
+                        titulos_num = float(cands[-1])
+                elif precio_ud > 0 and efectivo > 0:
+                    base_eur = (efectivo / tipo_cambio) if (es_divisa_ext and tipo_cambio > 0) else efectivo
+                    titulos_num = float(int(round(base_eur / precio_ud)))
+
+            return {
+                "tipo_op": tipo_op,
+                "precio_ud": precio_ud,
+                "efectivo": efectivo,
+                "comision": comision,
+                "gastos": gastos,
+                "com_cambio": com_cambio,
+                "importe_total_num": importe_total_num,
+                "titulos_num": titulos_num,
+                "tipo_cambio": tipo_cambio,
+                "divisa_op": divisa_op,
+                "zona_numeros": zona_numeros,
+                "importes": importes,
+            }
+
+        def _parsear_cv_ing_moderno(texto_layout: str, texto_limpio: str) -> dict:
+            """
+            Parser exclusivo para plantillas modernas de ING (julio 2023 en adelante:
+            'TOP BROL 07/23', 'TOP BREXT OL 07/23'). Intacto.
+            """
+            tipo_op = "Compra"
+            precio_ud = 0.0
+            efectivo = 0.0
+            comision = 0.0
+            gastos = 0.0
+            com_cambio = 0.0
+            importe_total_num = 0.0
+            titulos_num = 0.0
+            tipo_cambio = 1.0
+            divisa_op = "EUR"
+
+            m_div_ext = re.search(
+                r"\b\d{1,3}(?:\.\d{3})*,\d{2,4}\s*(USD|GBP|CHF|CAD|SEK|NOK|DKK|JPY)\b",
+                texto_limpio,
+            )
+            es_divisa_extranjera = bool(
+                m_div_ext or re.search(r"Comisi[oó]n\s+cambio\s+de\s+divisa|TOP\s+BREXT", texto_limpio, re.IGNORECASE)
+            )
+            if m_div_ext:
+                divisa_op = m_div_ext.group(1).upper()
+
+            zona_numeros = ""
+            importes = []
+
+            match_tipo = re.search(r"\b(Compra|Venta)\b\s+(?=\d)", texto_limpio, re.IGNORECASE)
+            if match_tipo:
+                tipo_op = match_tipo.group(1).capitalize()
+                idx = match_tipo.end()
+                zona_cruda = texto_limpio[idx : idx + 380]
+                zona_numeros = re.split(
+                    r"(?:ES\d{2}\s*\d{4}|Detalle\s+de\s+la\s+orden|Cuenta\s+de\s+(?:cargo|abono)|Limitada)",
+                    zona_cruda,
+                    flags=re.IGNORECASE,
+                )[0]
+
+                if es_divisa_extranjera:
+                    importes = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2,4}", zona_numeros)[:7]
+                    if len(importes) >= 7:
+                        nums = [float(euro_a_numero(x)) for x in importes]
+                        precio_ud = round(nums[0], 4)
+                        efectivo = round(nums[1], 2)
+                        importe_total_num = round(nums[-1], 2)
+
+                        m_tc = re.search(
+                            r"Cambio\s+[A-Z]{3}\s*/\s*EUR[\s\S]{0,120}?\b(\d+,\d{2,6})\s*EUR",
+                            texto_layout,
+                            re.IGNORECASE,
+                        )
+                        if m_tc:
+                            tipo_cambio = round(float(euro_a_numero(m_tc.group(1))), 6)
+                        else:
+                            m_tc2 = re.search(r"\b(0,\d{3,6}|1,\d{3,6})\s*EUR\b", texto_limpio)
+                            if m_tc2:
+                                tipo_cambio = round(float(euro_a_numero(m_tc2.group(1))), 6)
+
+                        m_imp_con_cambio = re.search(
+                            r"Cambio\s+[A-Z]{3}\s*/\s*EUR[\s\S]{0,140}?\b\d+,\d{2,6}\s*EUR\s+(\d{1,3}(?:\.\d{3})*,\d{2})\s*EUR",
+                            texto_layout,
+                            re.IGNORECASE,
+                        )
+                        imp_con_cambio = (
+                            round(float(euro_a_numero(m_imp_con_cambio.group(1))), 2)
+                            if m_imp_con_cambio
+                            else 0.0
+                        )
+
+                        centrales = nums[2:6]
+                        if imp_con_cambio > 0 and efectivo > 0:
+                            est_cambio = round(abs(imp_con_cambio - efectivo), 2)
+                            idx_cam = min(range(len(centrales)), key=lambda i: abs(centrales[i] - est_cambio))
+                            if abs(centrales[idx_cam] - est_cambio) <= 0.15:
+                                com_cambio = round(centrales[idx_cam], 2)
+                                resto = [centrales[i] for i in range(len(centrales)) if i != idx_cam]
+                                comision = round(resto[0], 2) if resto else 0.0
+                                gastos = round(sum(resto[1:]), 2) if len(resto) > 1 else 0.0
+                            else:
+                                comision = round(centrales[0], 2)
+                                gastos = round(centrales[1] + centrales[2], 2)
+                                com_cambio = round(centrales[3], 2)
+                        else:
+                            comision = round(centrales[0], 2)
+                            gastos = round(centrales[1] + centrales[2], 2)
+                            com_cambio = round(centrales[3], 2)
+
+                    tramos_det = re.findall(
+                        r"\b(\d+(?:\.\d{3})*)\s+(?:Limitada|Mercado|Por\s+lo\s+mejor)\b",
+                        texto_layout,
+                        re.IGNORECASE,
+                    )
+                    if tramos_det:
+                        titulos_num = float(sum(int(t.replace(".", "")) for t in tramos_det))
+                    else:
+                        m_tit_ext = re.search(
+                            r"\b(\d+(?:\.\d{3})*)\s*\|?\s*[A-Z]{2}[A-Z0-9]{10}\b",
+                            texto_layout,
+                        )
+                        if m_tit_ext:
+                            titulos_num = float(int(m_tit_ext.group(1).replace(".", "")))
+                        elif precio_ud > 0 and efectivo > 0 and tipo_cambio > 0:
+                            titulos_num = float(int(round((efectivo / tipo_cambio) / precio_ud)))
+                else:
+                    importes = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2,4}", zona_numeros)[:6]
+                    if len(importes) >= 6:
+                        precio_ud = round(float(euro_a_numero(importes[0])), 4)
+                        efectivo = round(float(euro_a_numero(importes[1])), 2)
+                        comision = round(float(euro_a_numero(importes[2])), 2)
+                        gastos = round(
+                            float(euro_a_numero(importes[3])) + float(euro_a_numero(importes[4])),
+                            2,
+                        )
+                        importe_total_num = round(float(euro_a_numero(importes[-1])), 2)
+                    elif len(importes) >= 5:
+                        precio_ud = round(float(euro_a_numero(importes[0])), 4)
+                        efectivo = round(float(euro_a_numero(importes[1])), 2)
+                        comision = round(float(euro_a_numero(importes[2])), 2)
+                        gastos = round(float(euro_a_numero(importes[3])), 2)
+                        importe_total_num = round(float(euro_a_numero(importes[-1])), 2)
+                    elif len(importes) >= 2:
+                        precio_ud = round(float(euro_a_numero(importes[0])), 4)
+                        efectivo = round(float(euro_a_numero(importes[1])), 2)
+                        importe_total_num = round(float(euro_a_numero(importes[-1])), 2)
+
+                    if precio_ud > 0 and efectivo > 0:
+                        titulos_num = float(int(round(efectivo / precio_ud)))
+
+            return {
+                "tipo_op": tipo_op,
+                "precio_ud": precio_ud,
+                "efectivo": efectivo,
+                "comision": comision,
+                "gastos": gastos,
+                "com_cambio": com_cambio,
+                "importe_total_num": importe_total_num,
+                "titulos_num": titulos_num,
+                "tipo_cambio": tipo_cambio,
+                "divisa_op": divisa_op,
+                "zona_numeros": zona_numeros,
+                "importes": importes,
+            }
+
         operaciones = []
         debug_cv = []
         for archivo in archivos_cv:
@@ -747,144 +996,34 @@ def mostrar_compras_ventas():
                     texto_comb = f"{texto_layout}\n{texto_plano}"
                     texto_limpio = re.sub(r"\s+", " ", texto_comb).strip()
 
-                tipo_op = "Compra"
-                precio_ud = 0.0
-                efectivo = 0.0
-                comision = 0.0
-                gastos = 0.0
-                com_cambio = 0.0
+                isins = re.findall(r"\b[A-Z]{2}[A-Z0-9]{10}\b", texto_limpio)
+                isin_raw = next((i for i in isins if "XXX" not in i), "")
+
+                # Selector de plantilla: Clásica (04/21, 11/22 o cabecera "Comisión compra / venta") vs Moderna (07/23+)
+                es_plantilla_clasica = bool(
+                    re.search(r"TOP\s+BR(?:EXT\s+OL)?\s+(?:04/21|11/22)|Comisi[oó]n\s+compra\s*/\s*venta", texto_limpio, re.IGNORECASE)
+                )
+                plantilla_detectada = "Clásica (pre-07/23)" if es_plantilla_clasica else "Moderna (07/23+)"
+
+                parsed = (
+                    _parsear_cv_ing_clasico(texto_layout, texto_limpio, isin_raw)
+                    if es_plantilla_clasica
+                    else _parsear_cv_ing_moderno(texto_layout, texto_limpio)
+                )
+
+                tipo_op = parsed["tipo_op"]
+                precio_ud = parsed["precio_ud"]
+                efectivo = parsed["efectivo"]
+                comision = parsed["comision"]
+                gastos = parsed["gastos"]
+                com_cambio = parsed["com_cambio"]
+                importe_total_num = parsed["importe_total_num"]
+                titulos_num = parsed["titulos_num"]
+                tipo_cambio = parsed["tipo_cambio"]
+                divisa_op = parsed["divisa_op"]
+                zona_numeros = parsed["zona_numeros"]
+                importes = parsed["importes"]
                 total_comision = 0.0
-                importe_total_num = 0.0
-                titulos_num = 0.0
-                tipo_cambio = 1.0
-                divisa_op = "EUR"
-
-                # Detectar si es operación internacional (USD / GBP / CHF / plantilla TOP BREXT)
-                m_div_ext = re.search(
-                    r"\b\d{1,3}(?:\.\d{3})*,\d{2,4}\s*(USD|GBP|CHF|CAD|SEK|NOK|DKK|JPY)\b",
-                    texto_limpio,
-                )
-                es_divisa_extranjera = bool(
-                    m_div_ext or re.search(r"Comisi[oó]n\s+cambio\s+de\s+divisa|TOP\s+BREXT", texto_limpio, re.IGNORECASE)
-                )
-                if m_div_ext:
-                    divisa_op = m_div_ext.group(1).upper()
-
-                zona_numeros = ""
-                importes = []
-
-                match_tipo = re.search(r"\b(Compra|Venta)\b\s+(?=\d)", texto_limpio, re.IGNORECASE)
-                if match_tipo:
-                    tipo_op = match_tipo.group(1).capitalize()
-                    idx = match_tipo.end()
-                    zona_cruda = texto_limpio[idx : idx + 380]
-                    zona_numeros = re.split(
-                        r"(?:ES\d{2}\s*\d{4}|Detalle\s+de\s+la\s+orden|Cuenta\s+de\s+(?:cargo|abono)|Limitada)",
-                        zona_cruda,
-                        flags=re.IGNORECASE,
-                    )[0]
-
-                    if es_divisa_extranjera:
-                        # En PDFs USD/GBP hay 7 valores: Precio(USD/GBP), Importe op(EUR), Comisión ING, Gastos bolsa, Impuestos, Comisión cambio divisa, Importe total
-                        importes = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2,4}", zona_numeros)[:7]
-                        if len(importes) >= 7:
-                            nums = [float(euro_a_numero(x)) for x in importes]
-                            precio_ud = round(nums[0], 4)
-                            efectivo = round(nums[1], 2)
-                            importe_total_num = round(nums[-1], 2)
-                            # Extraer cambio de divisa y separar comisiones (ING vs Cambio divisa)
-                            m_tc = re.search(
-                                r"Cambio\s+[A-Z]{3}\s*/\s*EUR[\s\S]{0,120}?\b(\d+,\d{2,6})\s*EUR",
-                                texto_layout,
-                                re.IGNORECASE,
-                            )
-                            if m_tc:
-                                tipo_cambio = round(float(euro_a_numero(m_tc.group(1))), 6)
-                            else:
-                                m_tc2 = re.search(r"\b(0,\d{3,6}|1,\d{3,6})\s*EUR\b", texto_limpio)
-                                if m_tc2:
-                                    tipo_cambio = round(float(euro_a_numero(m_tc2.group(1))), 6)
-
-                            # Diferencia entre el total EUR con cambio aplicado (736,60) y el efectivo sin cambio (732,91) = comisión cambio divisa (3,67)
-                            m_imp_con_cambio = re.search(
-                                r"Cambio\s+[A-Z]{3}\s*/\s*EUR[\s\S]{0,140}?\b\d+,\d{2,6}\s*EUR\s+(\d{1,3}(?:\.\d{3})*,\d{2})\s*EUR",
-                                texto_layout,
-                                re.IGNORECASE,
-                            )
-                            imp_con_cambio = (
-                                round(float(euro_a_numero(m_imp_con_cambio.group(1))), 2)
-                                if m_imp_con_cambio
-                                else 0.0
-                            )
-
-                            # Los 4 valores centrales (nums[2..5]) son: Comisión ING, Gastos bolsa, Impuestos, Comisión cambio divisa
-                            centrales = nums[2:6]
-                            if imp_con_cambio > 0 and efectivo > 0:
-                                est_cambio = round(abs(imp_con_cambio - efectivo), 2)
-                                # Buscamos el valor más cercano a est_cambio (permite tolerancia de céntimos por redondeo)
-                                idx_cam = min(range(len(centrales)), key=lambda i: abs(centrales[i] - est_cambio))
-                                if abs(centrales[idx_cam] - est_cambio) <= 0.15:
-                                    com_cambio = round(centrales[idx_cam], 2)
-                                    resto = [centrales[i] for i in range(len(centrales)) if i != idx_cam]
-                                    comision = round(resto[0], 2) if resto else 0.0
-                                    gastos = round(sum(resto[1:]), 2) if len(resto) > 1 else 0.0
-                                else:
-                                    comision = round(centrales[0], 2)
-                                    gastos = round(centrales[1] + centrales[2], 2)
-                                    com_cambio = round(centrales[3], 2)
-                            else:
-                                comision = round(centrales[0], 2)
-                                gastos = round(centrales[1] + centrales[2], 2)
-                                com_cambio = round(centrales[3], 2)
-
-                        # En divisa extranjera NO se puede dividir efectivo EUR entre precio USD/GBP; leemos Nº de títulos del PDF
-                        # Usamos texto_layout (una sola pasada del PDF) para no duplicar líneas al sumar tramos
-                        tramos_det = re.findall(
-                            r"\b(\d+(?:\.\d{3})*)\s+(?:Limitada|Mercado|Por\s+lo\s+mejor)\b",
-                            texto_layout,
-                            re.IGNORECASE,
-                        )
-                        if tramos_det:
-                            titulos_num = float(sum(int(t.replace(".", "")) for t in tramos_det))
-                        else:
-                            m_tit_ext = re.search(
-                                r"\b(\d+(?:\.\d{3})*)\s*\|?\s*[A-Z]{2}[A-Z0-9]{10}\b",
-                                texto_layout,
-                            )
-                            if m_tit_ext:
-                                titulos_num = float(int(m_tit_ext.group(1).replace(".", "")))
-                            elif precio_ud > 0 and efectivo > 0 and tipo_cambio > 0:
-                                titulos_num = float(int(round((efectivo / tipo_cambio) / precio_ud)))
-                    else:
-                        # Flujo original intacto para operaciones en EUR
-                        importes = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2,4}", zona_numeros)[:6]
-                        es_formato_clasico = bool(re.search(r"Comisi[oó]n\s+compra\s*/\s*venta", texto_limpio, re.IGNORECASE))
-
-                        if len(importes) >= 6:
-                            precio_ud = round(float(euro_a_numero(importes[0])), 4)
-                            efectivo = round(float(euro_a_numero(importes[1])), 2)
-                            comision = round(float(euro_a_numero(importes[2])), 2)
-                            if es_formato_clasico:
-                                gastos = round(float(euro_a_numero(importes[3])), 2)
-                            else:
-                                gastos = round(
-                                    float(euro_a_numero(importes[3])) + float(euro_a_numero(importes[4])),
-                                    2,
-                                )
-                            importe_total_num = round(float(euro_a_numero(importes[-1])), 2)
-                        elif len(importes) >= 5:
-                            precio_ud = round(float(euro_a_numero(importes[0])), 4)
-                            efectivo = round(float(euro_a_numero(importes[1])), 2)
-                            comision = round(float(euro_a_numero(importes[2])), 2)
-                            gastos = round(float(euro_a_numero(importes[3])), 2)
-                            importe_total_num = round(float(euro_a_numero(importes[-1])), 2)
-                        elif len(importes) >= 2:
-                            precio_ud = round(float(euro_a_numero(importes[0])), 4)
-                            efectivo = round(float(euro_a_numero(importes[1])), 2)
-                            importe_total_num = round(float(euro_a_numero(importes[-1])), 2)
-
-                        if precio_ud > 0 and efectivo > 0:
-                            titulos_num = float(int(round(efectivo / precio_ud)))
 
                 # Respaldo por etiquetas si algún campo quedó a 0 y aparece explícito
                 if comision == 0.0:
@@ -910,9 +1049,7 @@ def mostrar_compras_ventas():
                         else round(efectivo + total_comision, 2)
                     )
 
-                # ISIN y resolución automática de derechos (.D / ES06) a matriz
-                isins = re.findall(r"\b[A-Z]{2}[A-Z0-9]{10}\b", texto_limpio)
-                isin_raw = next((i for i in isins if "XXX" not in i), "")
+                # Resolución automática de derechos (.D / ES06) a matriz
                 es_derecho = False
 
                 prefijo_d = next((k for k in MAP_DERECHOS_MATRIZ if k in texto_limpio.upper()), None)
@@ -993,6 +1130,7 @@ def mostrar_compras_ventas():
                 debug_cv.append(
                     {
                         "Archivo": archivo.name,
+                        "Plantilla": plantilla_detectada,
                         "Divisa": divisa_op,
                         "TipoCambio": tipo_cambio,
                         "ZonaNumeros": zona_numeros,
@@ -1163,6 +1301,7 @@ def mostrar_compras_ventas():
                 for dbg in debug_cv:
                     st.markdown(f"**{dbg['Archivo']}**")
                     st.code(
+                        f"Plantilla       : {dbg['Plantilla']}\n"
                         f"Divisa / Cambio : {dbg['Divisa']} (TC: {dbg['TipoCambio']})\n"
                         f"Zona importes   : {dbg['ZonaNumeros']}\n"
                         f"Importes        : {dbg['Importes']}\n"
