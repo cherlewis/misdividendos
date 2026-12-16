@@ -66,6 +66,76 @@ def _buscar_equivalencia_sugerida(df_eq: pd.DataFrame, empresa: str, fecha_compr
     return float(fila.get("Derechos / 1 Acción") or 0), fila
 
 
+def _leer_drips_informe_fiscal_ing(archivos_pdf, mapa_emp_isin: dict):
+    """
+    Extrae operaciones 'STOCK DIVIDEND' (DRIPs de empresas UK / internacionales)
+    desde el PDF del Informe Fiscal anual de ING (apartado G2).
+    """
+    drips_detectados = []
+    errores = []
+
+    patron_stock_div = re.compile(
+        r"([A-Z0-9][A-Z0-9\s\.\-&/]+?)\s+"
+        r"(?:Internacional|Nacional)\s+"
+        r"(\d{2}/\d{2}/\d{4})\s+"
+        r"STOCK\s+DIVIDEND\s+"
+        r"(\d+(?:[.,]\d+)?)\s+"
+        r"(\d{1,3}(?:\.\d{3})*,\d{2})\s*€?\s*"
+        r"\(([A-Z]{2}[A-Z0-9]{10})\)",
+        re.IGNORECASE,
+    )
+
+    for archivo in archivos_pdf:
+        try:
+            with pdfplumber.open(archivo) as pdf:
+                texto_paginas = []
+                for p in pdf.pages:
+                    t_plain = p.extract_text() or ""
+                    if "STOCK DIVIDEND" in t_plain.upper():
+                        texto_paginas.append(t_plain)
+
+            texto_limpio = re.sub(r"\s+", " ", " ".join(texto_paginas)).strip()
+            if not texto_limpio:
+                continue
+
+            for m in patron_stock_div.finditer(texto_limpio):
+                nombre_raw = re.sub(r"\s+", " ", m.group(1)).strip().upper()
+                # Limpiar posible residuo de fila anterior (ej. "4204451528 1 DIAGEO" o "... 0,00 € DIAGEO")
+                nombre_raw = re.sub(r"^(?:.*?\b\d{10}\s+\d+\s+|.*?\d+,\d{2}\s*€?\s+)", "", nombre_raw).strip()
+                fecha_raw = m.group(2).strip()
+                titulos_val = float(euro_a_numero(m.group(3)))
+                importe_val = round(float(euro_a_numero(m.group(4))), 2)
+                isin_val = m.group(5).strip().upper()
+
+                try:
+                    fecha_sql = datetime.strptime(fecha_raw, "%d/%m/%Y").strftime("%Y-%m-%d")
+                except Exception:
+                    fecha_sql = fecha_raw
+
+                empresa_cat = mapa_emp_isin.get(isin_val, {}).get("NombreING") or nombre_raw
+                precio_unit = round(importe_val / titulos_val, 4) if titulos_val > 0 else 0.0
+
+                drips_detectados.append(
+                    {
+                        "Guardar": True,
+                        "Archivo": archivo.name,
+                        "Fecha": fecha_sql,
+                        "Empresa": empresa_cat.upper(),
+                        "ISIN": isin_val,
+                        "Titulos": titulos_val,
+                        "PrecioUnitEUR": precio_unit,
+                        "ImporteTotalEUR": importe_val,
+                        "Notas": f"DRIP / Stock Dividend ({archivo.name})",
+                    }
+                )
+        except Exception as e:
+            errores.append(f"{archivo.name}: {e}")
+        finally:
+            gc.collect()
+
+    return drips_detectados, errores
+
+
 def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
     """
     Lee PDFs de operaciones de ING (tanto formato moderno como formato clásico 2021-2023)
@@ -166,10 +236,8 @@ def _leer_pdfs_derechos_ing(archivos_pdf, supabase):
                 importe_op = round(float(euro_a_numero(importes_detectados[1])), 2)
                 comision = round(float(euro_a_numero(importes_detectados[2])), 2)
                 if es_formato_clasico:
-                    # Formato clásico ING: [2]=Comisión, [3]=Gastos bolsa/Impuestos, [4]=Coste total (com+gastos), [-1]=Importe total
                     gastos = round(float(euro_a_numero(importes_detectados[3])), 2)
                 else:
-                    # Formato moderno ING: [2]=Comisión ING, [3]=Gastos bolsa, [4]=Impuestos, [-1]=Importe total
                     gastos_bolsa = float(euro_a_numero(importes_detectados[3]))
                     impuestos = float(euro_a_numero(importes_detectados[4]))
                     gastos = round(gastos_bolsa + impuestos, 2)
@@ -566,12 +634,12 @@ def mostrar_gestor_empresas():
 
 
 ### ==========================================
-### 🎟️ GESTOR DE DERECHOS (SCRIP DIVIDENDS)
+### 🎟️ GESTOR DE DERECHOS (SCRIP DIVIDENDS Y DRIPs)
 ### ==========================================
 def mostrar_gestor_derechos():
-    st.markdown("## Gestor de Derechos y Scrip Dividends")
+    st.markdown("## Gestor de Derechos, Scrip Dividends y DRIPs")
     st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Sube tus PDFs de compra de derechos de ING, contrólalos en bandeja y ciérralos operación por operación cuando te entreguen las acciones.</p>",
+        "<p style='color: #8FA3C2; margin-top:-10px;'>Gestiona tus compras de derechos de ING, cierra ampliaciones de capital y registra los DRIPs (Stock Dividends) desde el Informe Fiscal.</p>",
         unsafe_allow_html=True,
     )
 
@@ -581,9 +649,15 @@ def mostrar_gestor_derechos():
         st.error(f"⚠️ Error de conexión con Supabase: {e}")
         st.stop()
 
+    mapa_emp_isin = {}
     try:
         res_emp_db = supabase.table(Tablas.EMPRESAS).select("ISIN, NombreING").order("NombreING").execute()
         df_emp_sel = pd.DataFrame(res_emp_db.data) if res_emp_db.data else pd.DataFrame()
+        for r_e in res_emp_db.data or []:
+            isn = str(r_e.get("ISIN") or "").strip().upper()
+            nom = str(r_e.get("NombreING") or "").strip().upper()
+            if isn:
+                mapa_emp_isin[isn] = {"ISIN": isn, "NombreING": nom}
     except Exception:
         df_emp_sel = pd.DataFrame()
 
@@ -609,15 +683,16 @@ def mostrar_gestor_derechos():
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Compras Pendientes", len(df_pend))
     k2.metric("Capital en Tránsito", formatear_moneda(capital_pendiente))
-    k3.metric("Ampliaciones Cerradas", len(df_cerr))
-    k4.metric("Acciones por Scrip", int(acciones_scrip_tot))
+    k3.metric("Ampliaciones / DRIPs Cerrados", len(df_cerr))
+    k4.metric("Acciones por Scrip / DRIP", int(acciones_scrip_tot))
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    tab_pdf, tab_pend, tab_reg, tab_hist, tab_eq = st.tabs(
+    tab_pdf, tab_pend, tab_drip, tab_reg, tab_hist, tab_eq = st.tabs(
         [
             "📄 Subir PDFs de Derechos (Automático)",
             "⏳ Pendientes (Cerrar y pasar a Cartera)",
+            "🇬🇧 DRIP (Stock Dividend)",
             "➕ Registro Manual / Scrip Gratis",
             "📜 Histórico Completo",
             "📋 Equivalencias",
@@ -1051,7 +1126,246 @@ def mostrar_gestor_derechos():
                 )
 
     # -------------------------------------------------------------
-    # PESTAÑA 3: REGISTRO MANUAL / SCRIP 100% LIBERADO
+    # PESTAÑA 3: DRIP / STOCK DIVIDEND (EMPRESAS UK / INTERNACIONALES)
+    # -------------------------------------------------------------
+    with tab_drip:
+        st.subheader("🇬🇧 DRIP / Stock Dividend (Reinversión de Dividendos UK)")
+        st.caption(
+            "Las reinversiones de dividendo en acciones (DRIP) aparecen en el apartado **G2** del Informe Fiscal de ING como **`STOCK DIVIDEND`**. "
+            "Sube el PDF del Informe Fiscal para detectarlas automáticamente o regístralas a mano."
+        )
+
+        # 1. Importación automática desde PDF de Informe Fiscal de ING
+        archivos_inf_fiscal = st.file_uploader(
+            "📄 Sube el PDF del Informe Fiscal anual de ING (detecta automáticamente las filas STOCK DIVIDEND)",
+            type=["pdf"],
+            accept_multiple_files=True,
+            key="uploader_drip_informe_fiscal",
+        )
+
+        if archivos_inf_fiscal:
+            firma_drip = "".join([f"{a.name}_{a.size}" for a in archivos_inf_fiscal])
+            if st.session_state.get("drip_pdf_firma") != firma_drip:
+                drips_leidos, errs_drip = _leer_drips_informe_fiscal_ing(archivos_inf_fiscal, mapa_emp_isin)
+                st.session_state["drip_pdf_firma"] = firma_drip
+                st.session_state["drip_pdf_data"] = drips_leidos
+                st.session_state["drip_pdf_errs"] = errs_drip
+
+            for err_d in st.session_state.get("drip_pdf_errs", []):
+                st.warning(f"⚠️ Error leyendo `{err_d}`")
+
+            drips_leidos = st.session_state.get("drip_pdf_data", [])
+            if drips_leidos:
+                st.markdown(f"##### 👀 Se han detectado **{len(drips_leidos)}** operaciones `STOCK DIVIDEND` (DRIP):")
+                df_drip_edit = st.data_editor(
+                    pd.DataFrame(drips_leidos),
+                    use_container_width=True,
+                    hide_index=True,
+                    key="editor_drip_informe_fiscal",
+                    column_config={
+                        "Guardar": st.column_config.CheckboxColumn("Guardar", default=True),
+                        "Archivo": st.column_config.TextColumn("Archivo PDF", disabled=True),
+                        "Fecha": st.column_config.TextColumn("Fecha (YYYY-MM-DD)"),
+                        "Empresa": st.column_config.TextColumn("Empresa"),
+                        "ISIN": st.column_config.TextColumn("ISIN"),
+                        "Titulos": st.column_config.NumberColumn("Títulos", min_value=0.0, step=1.0, format="%.4f"),
+                        "PrecioUnitEUR": st.column_config.NumberColumn("Precio Ud. (€)", format="%.4f €"),
+                        "ImporteTotalEUR": st.column_config.NumberColumn("Importe Total (€)", format="%.2f €"),
+                        "Notas": st.column_config.TextColumn("Notas"),
+                    },
+                )
+
+                drips_marcados = df_drip_edit[df_drip_edit["Guardar"] == True]
+                if not drips_marcados.empty:
+                    if st.button(
+                        f"☁️ Registrar {len(drips_marcados)} DRIP(s) en Cartera (`{Tablas.COMPRA_VENTA}`) e Histórico",
+                        type="primary",
+                        use_container_width=True,
+                        key="btn_guardar_drips_pdf",
+                    ):
+                        with st.spinner("Comprobando duplicados y registrando DRIPs..."):
+                            try:
+                                res_cv_ex = (
+                                    supabase.table(Tablas.COMPRA_VENTA)
+                                    .select(cols(CV.FECHA_EJECUCION, CV.ISIN, CV.TITULOS, CV.IMPORTE_TOTAL))
+                                    .execute()
+                                )
+                                firmas_cv = {
+                                    f"{r.get(CV.FECHA_EJECUCION)}_{str(r.get(CV.ISIN) or '').upper()}_{round(float(r.get(CV.TITULOS) or 0), 4)}_{round(float(r.get(CV.IMPORTE_TOTAL) or 0), 2)}"
+                                    for r in (res_cv_ex.data or [])
+                                }
+
+                                nuevos_cv = []
+                                nuevos_der = []
+                                duplicados_drip = 0
+
+                                for _, r in drips_marcados.iterrows():
+                                    f_sql = str(r["Fecha"]).strip()
+                                    emp_d = str(r["Empresa"]).strip().upper()
+                                    isin_d = str(r["ISIN"]).strip().upper()
+                                    tit_d = round(float(r["Titulos"] or 0.0), 4)
+                                    imp_d = round(float(r["ImporteTotalEUR"] or 0.0), 2)
+                                    precio_d = round(imp_d / tit_d, 4) if tit_d > 0 else 0.0
+                                    notas_d = str(r.get("Notas") or "DRIP / Stock Dividend").strip()
+
+                                    firma_act = f"{f_sql}_{isin_d}_{tit_d}_{imp_d}"
+                                    if firma_act in firmas_cv:
+                                        duplicados_drip += 1
+                                        continue
+
+                                    nuevos_cv.append(
+                                        {
+                                            CV.ISIN: isin_d,
+                                            CV.TITULOS: tit_d,
+                                            CV.TIPO_OPERACION: "Compra (DRIP)",
+                                            CV.PRECIO: precio_d,
+                                            "Divisa": "GBP" if isin_d.startswith("GB") else "EUR",
+                                            "TipoCambio": 1.0,
+                                            CV.IMPORTE_OP: imp_d,
+                                            CV.COMISION: 0.0,
+                                            CV.GASTOS: 0.0,
+                                            CV.TOTAL_COMISION: 0.0,
+                                            CV.IMPORTE_TOTAL: imp_d,
+                                            CV.FECHA_EJECUCION: f_sql,
+                                            CV.COMISION_CAMBIO: 0.0,
+                                        }
+                                    )
+                                    nuevos_der.append(
+                                        {
+                                            D.EMPRESA: emp_d,
+                                            D.ISIN_MATRIZ: isin_d,
+                                            D.NOMBRE_AMPLIACION: f"DRIP {f_sql}",
+                                            D.ESTADO: "CERRADO",
+                                            D.FECHA_COMPRA: f_sql,
+                                            D.FECHA_ENTREGA: f_sql,
+                                            D.NUM_DERECHOS: 0,
+                                            D.IMPORTE_OP: imp_d,
+                                            D.COMISION: 0.0,
+                                            D.GASTOS: 0.0,
+                                            D.COSTE_TOTAL: imp_d,
+                                            D.ACCIONES_GRATIS: 0,
+                                            D.ACCIONES_REDONDEO: int(round(tit_d)),
+                                            D.ACCIONES_OBTENIDAS: int(round(tit_d)),
+                                            D.NOTAS: notas_d,
+                                        }
+                                    )
+                                    firmas_cv.add(firma_act)
+
+                                if nuevos_cv:
+                                    try:
+                                        supabase.table(Tablas.COMPRA_VENTA).insert(nuevos_cv).execute()
+                                    except Exception as ins_err:
+                                        if "Divisa" in str(ins_err) or "TipoCambio" in str(ins_err):
+                                            for reg_clean in nuevos_cv:
+                                                reg_clean.pop("Divisa", None)
+                                                reg_clean.pop("TipoCambio", None)
+                                            supabase.table(Tablas.COMPRA_VENTA).insert(nuevos_cv).execute()
+                                        else:
+                                            raise ins_err
+
+                                    supabase.table(Tablas.DERECHOS).insert(nuevos_der).execute()
+                                    st.success(
+                                        f"🎉 ¡Registrados **{len(nuevos_cv)}** DRIP(s) en `{Tablas.COMPRA_VENTA}` e Histórico! "
+                                        f"(Omitidos {duplicados_drip} duplicados)."
+                                    )
+                                    st.balloons()
+                                    st.session_state.pop("drip_pdf_firma", None)
+                                    st.session_state.pop("drip_pdf_data", None)
+                                    time.sleep(1.5)
+                                    st.rerun()
+                                else:
+                                    st.info(
+                                        f"ℹ️ Todos los DRIPs seleccionados ({duplicados_drip}) ya estaban registrados en `{Tablas.COMPRA_VENTA}`."
+                                    )
+                            except Exception as e:
+                                st.error(f"❌ Error al registrar los DRIPs: {e}")
+            else:
+                st.info("ℹ️ No se encontraron líneas `STOCK DIVIDEND` en el PDF subido.")
+
+        st.markdown("---")
+        # 2. Alta manual de un DRIP suelto
+        with st.expander("✍️ Registrar un DRIP manualmente (sin subir PDF)", expanded=False):
+            mapa_emp_drip = {}
+            if not df_emp_sel.empty:
+                for _, r in df_emp_sel.iterrows():
+                    nom = str(r.get("NombreING", "")).strip()
+                    isn = str(r.get("ISIN", "")).strip()
+                    if nom and isn:
+                        mapa_emp_drip[f"{nom} ({isn})"] = (nom.upper(), isn.upper())
+            for nom_f, isin_f in [
+                ("DIAGEO", "GB0002374006"),
+                ("BRITISH AMERICAN TOBACCO", "GB0002875804"),
+                ("UNILEVER PLC", "GB00BVZK7T90"),
+            ]:
+                if not any(v[1] == isin_f for v in mapa_emp_drip.values()):
+                    mapa_emp_drip[f"{nom_f} ({isin_f})"] = (nom_f, isin_f)
+
+            with st.form("form_manual_drip", clear_on_submit=True):
+                cd1, cd2 = st.columns(2)
+                sel_emp_drip = cd1.selectbox("🏢 Empresa", sorted(list(mapa_emp_drip.keys())))
+                fecha_drip_m = cd2.date_input("📅 Fecha operación (Informe Fiscal)", value=datetime.now().date())
+                tit_drip_m = cd1.number_input("📈 Nº de títulos recibidos", min_value=0.0001, value=1.0, step=1.0, format="%.4f")
+                imp_drip_m = cd2.number_input("💶 Importe total (€)", min_value=0.0, value=0.0, step=0.01, format="%.2f")
+                notas_drip_m = st.text_input("📝 Notas (opcional)", value="DRIP / Stock Dividend")
+
+                if st.form_submit_button("💾 Guardar DRIP en Cartera e Histórico", type="primary"):
+                    nom_d, isin_d = mapa_emp_drip[sel_emp_drip]
+                    f_sql = fecha_drip_m.strftime("%Y-%m-%d")
+                    imp_val = round(float(imp_drip_m), 2)
+                    tit_val = round(float(tit_drip_m), 4)
+                    precio_u = round(imp_val / tit_val, 4) if tit_val > 0 else 0.0
+
+                    reg_cv = {
+                        CV.ISIN: isin_d,
+                        CV.TITULOS: tit_val,
+                        CV.TIPO_OPERACION: "Compra (DRIP)",
+                        CV.PRECIO: precio_u,
+                        "Divisa": "GBP" if isin_d.startswith("GB") else "EUR",
+                        "TipoCambio": 1.0,
+                        CV.IMPORTE_OP: imp_val,
+                        CV.COMISION: 0.0,
+                        CV.GASTOS: 0.0,
+                        CV.TOTAL_COMISION: 0.0,
+                        CV.IMPORTE_TOTAL: imp_val,
+                        CV.FECHA_EJECUCION: f_sql,
+                        CV.COMISION_CAMBIO: 0.0,
+                    }
+                    try:
+                        supabase.table(Tablas.COMPRA_VENTA).insert(reg_cv).execute()
+                    except Exception as ins_err:
+                        if "Divisa" in str(ins_err) or "TipoCambio" in str(ins_err):
+                            reg_cv.pop("Divisa", None)
+                            reg_cv.pop("TipoCambio", None)
+                            supabase.table(Tablas.COMPRA_VENTA).insert(reg_cv).execute()
+                        else:
+                            raise ins_err
+
+                    supabase.table(Tablas.DERECHOS).insert(
+                        {
+                            D.EMPRESA: nom_d,
+                            D.ISIN_MATRIZ: isin_d,
+                            D.NOMBRE_AMPLIACION: f"DRIP {f_sql}",
+                            D.ESTADO: "CERRADO",
+                            D.FECHA_COMPRA: f_sql,
+                            D.FECHA_ENTREGA: f_sql,
+                            D.NUM_DERECHOS: 0,
+                            D.IMPORTE_OP: imp_val,
+                            D.COMISION: 0.0,
+                            D.GASTOS: 0.0,
+                            D.COSTE_TOTAL: imp_val,
+                            D.ACCIONES_GRATIS: 0,
+                            D.ACCIONES_REDONDEO: int(round(tit_val)),
+                            D.ACCIONES_OBTENIDAS: int(round(tit_val)),
+                            D.NOTAS: notas_drip_m.strip(),
+                        }
+                    ).execute()
+                    st.success(f"🎉 ¡DRIP de {nom_d} ({tit_val:g} acc. por {formatear_moneda(imp_val)}) registrado!")
+                    st.balloons()
+                    time.sleep(1.2)
+                    st.rerun()
+
+    # -------------------------------------------------------------
+    # PESTAÑA 4: REGISTRO MANUAL / SCRIP 100% LIBERADO
     # -------------------------------------------------------------
     with tab_reg:
         modo_reg = st.radio(
@@ -1178,7 +1492,7 @@ def mostrar_gestor_derechos():
                     st.rerun()
 
     # -------------------------------------------------------------
-    # PESTAÑA 4: HISTÓRICO Y BORRADO
+    # PESTAÑA 5: HISTÓRICO Y BORRADO
     # -------------------------------------------------------------
     with tab_hist:
         if df_der.empty:
@@ -1223,7 +1537,7 @@ def mostrar_gestor_derechos():
                     st.rerun()
 
     # -------------------------------------------------------------
-    # PESTAÑA 5: TABLA DE EQUIVALENCIAS DE DERECHOS (CONSULTA Y EDICIÓN)
+    # PESTAÑA 6: TABLA DE EQUIVALENCIAS DE DERECHOS (CONSULTA Y EDICIÓN)
     # -------------------------------------------------------------
     with tab_eq:
         st.subheader("Tabla de Equivalencia de Derechos (Referencia)")
@@ -1615,7 +1929,7 @@ def mostrar_gestor_manual():
                 sel_del = st.selectbox("📌 Selecciona para borrar:", opciones_del)
 
                 if st.button("❌ Eliminar Registro"):
-                    id_del = int(sel_del.split(" | ")[0].replace("ID: ", ""))
+                    id_del = int(sel_del.split(" | ")[0].replace("ID ", ""))
                     supabase.table(Tablas.DIVIDENDOS).delete().eq("id", id_del).execute()
                     st.success("🗑️ Eliminado.")
                     time.sleep(1)
