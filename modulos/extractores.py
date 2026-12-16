@@ -184,6 +184,7 @@ def _gestionar_tabla_movimientos_cv():
                         "Venta",
                         "Suscripción Liberada (Scrip)",
                         "Compra (Derechos Scrip)",
+                        "Compra (DRIP)",
                     ],
                 ),
                 CV.TITULOS: st.column_config.NumberColumn("Títulos", min_value=0.0, step=1.0, format="%.4f"),
@@ -543,7 +544,6 @@ def mostrar_dividendos_excel():
                 if neto_eur == 0.0 and bruto_eur > 0:
                     neto_eur = round(bruto_eur - abs(ret_origen) - abs(ret_destino), 2)
                 elif ret_destino == 0.0 and bruto_eur > 0 and neto_eur > 0:
-                    # Respaldo matemático: si hay diferencia entre bruto y neto tras descontar retención origen, es retención destino (19% IRPF en España)
                     dif_ret = round(bruto_eur - neto_eur - abs(ret_origen), 2)
                     if dif_ret > 0:
                         ret_destino = dif_ret
@@ -782,7 +782,6 @@ def mostrar_compras_ventas():
                     flags=re.IGNORECASE,
                 )[0].strip()
 
-                # En 04/21 y 11/22 siempre hay 6 importes: Precio, Efectivo, Comisión, Gastos bolsa/Impuestos, Coste total*, Importe total
                 importes = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2,4}", zona_numeros)[:6]
                 if len(importes) >= 6:
                     precio_ud = round(float(euro_a_numero(importes[0])), 4)
@@ -796,7 +795,6 @@ def mostrar_compras_ventas():
                     importe_total_num = round(float(euro_a_numero(importes[-1])), 2)
 
             if es_divisa_ext:
-                # En TOP BREXT OL 11/22, el cambio aparece sin 'EUR' detrás (ej. "0,922") y a veces como "Cambio / EUR"
                 m_tc = re.search(
                     r"(?:Cambio(?:\s+[A-Z]{3})?\s*/\s*EUR|Fecha\s+precio[\s\S]{0,60}?\d{2}:\d{2})[\s\S]{0,120}?\b(0,\d{2,6}|1,\d{2,6})\b",
                     texto_layout,
@@ -807,7 +805,6 @@ def mostrar_compras_ventas():
                 if m_tc:
                     tipo_cambio = round(float(euro_a_numero(m_tc.group(1))), 6)
 
-            # Títulos: sumamos tramos en Detalle de la orden si hay varios, o leemos Nº de títulos / antes del ISIN
             tramos_det = re.findall(
                 r"\b(\d+(?:\.\d{3})*)\s+(?:Limitada|A\s+mercado|Mercado|Por\s+lo\s+mejor)\b",
                 texto_layout,
@@ -1001,7 +998,6 @@ def mostrar_compras_ventas():
                 isins = re.findall(r"\b[A-Z]{2}[A-Z0-9]{10}\b", texto_limpio)
                 isin_raw = next((i for i in isins if "XXX" not in i), "")
 
-                # Fecha de ejecución (en "Detalle de la orden", "Fecha ejecución y hora" viene seguida de DD/MM/YYYY HH:MM)
                 m_f_ej = re.search(
                     r"Detalle\s+de\s+la\s+orden[\s\S]{0,250}?\b(\d{2}/\d{2}/\d{4})\s+\d{2}:\d{2}",
                     texto_layout,
@@ -1029,7 +1025,6 @@ def mostrar_compras_ventas():
                     except Exception:
                         fecha_sql = fecha_raw
 
-                # Selector de plantilla: Clásica (anterior a julio 2023, código 04/21 o 11/22, o columna "Efectivo" sin "Importe operación")
                 es_fecha_pre_jul23 = bool(re.match(r"^\d{4}-\d{2}-\d{2}$", fecha_sql) and fecha_sql < "2023-07-01")
                 es_plantilla_clasica = bool(
                     es_fecha_pre_jul23
@@ -1061,7 +1056,6 @@ def mostrar_compras_ventas():
                 importes = parsed["importes"]
                 total_comision = 0.0
 
-                # Respaldo por etiquetas si algún campo quedó a 0 y aparece explícito
                 if comision == 0.0:
                     comision = _extraer_campo_num([r"Comisi[oó]n\s+de\s+ING", r"Comisi[oó]n\s+ING", r"Comisi[oó]n\s+bolsa", r"(?<!Total\s)Comisi[oó]n"], texto_layout)
                 if gastos == 0.0:
@@ -1085,7 +1079,6 @@ def mostrar_compras_ventas():
                         else round(efectivo + total_comision, 2)
                     )
 
-                # Resolución automática de derechos (.D / ES06) a matriz
                 es_derecho = False
 
                 prefijo_d = next((k for k in MAP_DERECHOS_MATRIZ if k in texto_limpio.upper()), None)
@@ -1169,6 +1162,7 @@ def mostrar_compras_ventas():
                             "Venta",
                             "Suscripción Liberada (Scrip)",
                             "Compra (Derechos Scrip)",
+                            "Compra (DRIP)",
                         ],
                     ),
                     CV.TITULOS: st.column_config.NumberColumn("Títulos", format="%.4f"),
@@ -1246,7 +1240,6 @@ def mostrar_compras_ventas():
                             try:
                                 supabase.table(Tablas.COMPRA_VENTA).insert(nuevos_registros).execute()
                             except Exception as ins_err:
-                                # Respaldo si aún no se han creado las columnas Divisa / TipoCambio en Supabase
                                 if "Divisa" in str(ins_err) or "TipoCambio" in str(ins_err):
                                     for reg_sin_div in nuevos_registros:
                                         reg_sin_div.pop("Divisa", None)
