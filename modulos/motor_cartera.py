@@ -1,13 +1,22 @@
 import concurrent.futures
 from datetime import datetime, timedelta
+import os
+import sys
 import pandas as pd
 import streamlit as st
 import yfinance as yf
+
+# Asegura que la carpeta raíz del proyecto esté en sys.path en Streamlit Cloud
+_ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
+
 from schema_db import (
     Tablas,
     ColCompraVenta as CV,
     ColEmpresas as E,
     ColEquivalenciaDerechos as EQ,
+    ColOperacionesCorp as OC,
 )
 from utils import get_supabase
 
@@ -203,7 +212,7 @@ def obtener_equivalencia_derechos():
 def calcular_cartera_completa(cargar_cotizaciones: bool = True):
     """
     Lee MovimientosCompraVenta, Empresas y MovimientosDividendos desde Supabase,
-    ejecuta el motor FIFO + Scrips Liberados (AL) y devuelve:
+    ejecuta el motor FIFO + Scrips Liberados (AL) + OperacionesCorporativas y devuelve:
       - df_posiciones: Cartera activa (títulos > 0) enriquecida con precios y dividendos
       - df_lotes: Detalle de cada lote FIFO abierto (útil para auditoría y control fiscal)
       - df_ventas: Historial de ventas realizadas con plusvalía/minusvalía FIFO
@@ -221,6 +230,10 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
         )
     except Exception:
         divs_data = []
+    try:
+        ops_corp_data = _leer_tabla_completa(supabase, Tablas.OPERACIONES_CORP)
+    except Exception:
+        ops_corp_data = []
 
     meta = {
         "fx_a_eur": {"EUR": 1.0},
@@ -378,6 +391,73 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
                     "Rentabilidad (%)": round(pct_plus, 2),
                 }
             )
+
+    # 3b. Aplicación automática de OperacionesCorporativas (contrasplits, splits, canjes de ISIN y spin-offs)
+    if ops_corp_data:
+        ops_ord = sorted(
+            ops_corp_data,
+            key=lambda x: str(x.get(OC.FECHA_EFECTIVA) or ""),
+        )
+        for op in ops_ord:
+            fecha_ef = str(op.get(OC.FECHA_EFECTIVA) or "").strip()
+            tipo_op_c = str(op.get(OC.TIPO) or "CANJE").strip().upper()
+            isin_ori = str(op.get(OC.ISIN_ORIGEN) or "").strip().upper()
+            isin_dst = str(op.get(OC.ISIN_DESTINO) or isin_ori).strip().upper()
+            try:
+                r_nuevo = float(op.get(OC.RATIO_NUEVO) or 1.0)
+                r_ant = float(op.get(OC.RATIO_ANTIGUO) or 1.0)
+                pct_coste = float(op.get(OC.PCT_COSTE) if op.get(OC.PCT_COSTE) is not None else 100.0)
+            except Exception:
+                continue
+
+            if not isin_ori or r_ant <= 0 or r_nuevo <= 0:
+                continue
+
+            factor = r_nuevo / r_ant
+            lotes_ori = lotes_por_isin.get(isin_ori, [])
+            if not lotes_ori:
+                continue
+
+            nuevos_ori = []
+            nuevos_dst = []
+            for lt in lotes_ori:
+                f_lt = str(lt.get("fecha") or "").strip()
+                # Solo se aplica a lotes adquiridos ANTES de la fecha efectiva de la operación corporativa
+                if fecha_ef and f_lt >= fecha_ef:
+                    nuevos_ori.append(lt)
+                    continue
+
+                if tipo_op_c == "SPINOFF":
+                    frac_dst = max(0.0, min(1.0, pct_coste / 100.0))
+                    frac_ori = 1.0 - frac_dst
+                    coste_orig = float(lt.get("coste_total") or 0.0)
+                    tit_orig = float(lt.get("titulos") or 0.0)
+
+                    lt_ori = dict(lt)
+                    lt_ori["coste_total"] = coste_orig * frac_ori
+                    nuevos_ori.append(lt_ori)
+
+                    nuevos_dst.append(
+                        {
+                            "fecha": lt.get("fecha"),
+                            "titulos": tit_orig * factor,
+                            "coste_total": coste_orig * frac_dst,
+                            "origen": f"{lt.get('origen', '')} [SPINOFF]",
+                        }
+                    )
+                else:
+                    # CONTRASPLIT, SPLIT o CANJE: traspasa el 100% del coste y fecha FIFO al ISIN destino
+                    lt_conv = dict(lt)
+                    lt_conv["titulos"] = float(lt.get("titulos") or 0.0) * factor
+                    lt_conv["origen"] = f"{lt.get('origen', '')} [{tipo_op_c}]"
+                    if isin_dst == isin_ori:
+                        nuevos_ori.append(lt_conv)
+                    else:
+                        nuevos_dst.append(lt_conv)
+
+            lotes_por_isin[isin_ori] = nuevos_ori
+            if nuevos_dst:
+                lotes_por_isin.setdefault(isin_dst, []).extend(nuevos_dst)
 
     # 4. Agregación de dividendos históricos y últimos 12 meses (TTM) por ISIN
     divs_hist_neto = {}
