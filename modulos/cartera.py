@@ -5,6 +5,7 @@ from modulos.graficos_dividendos import mostrar_graficos_dividendos_mensuales
 from modulos.motor_cartera import (
     calcular_cartera_completa,
     obtener_cotizaciones_y_divisas,
+    obtener_metricas_dividendos_5y,
 )
 from utils import formatear_moneda
 
@@ -445,3 +446,95 @@ def mostrar_cartera():
     # -------------------------------------------------------------
     with tab_divs:
         mostrar_graficos_dividendos_mensuales()
+
+        st.markdown("---")
+        st.markdown("### 📊 Rentabilidad y Crecimiento de Dividendos por Acción")
+        st.caption(
+            "Estimación anual basada en los últimos 12 meses de Yahoo Finance (`Dividendo/Año`, `Dividendo/Mes`, `Crec. 5Y`) y tu coste real FIFO (`Rent. sobre Coste`)."
+        )
+
+        if df_pos.empty:
+            st.info("No hay posiciones activas para mostrar la tabla de dividendos.")
+        else:
+            tickers_pos = tuple(df_pos["Ticker"].dropna().unique().tolist())
+            with st.spinner("Calculando crecimiento de dividendo 5Y (Yahoo Finance)..."):
+                metricas_div = obtener_metricas_dividendos_5y(tickers_pos)
+
+            fx_map = meta.get("fx_a_eur", {"EUR": 1.0})
+            filas_div_tbl = []
+
+            for _, r in df_pos.iterrows():
+                tk = str(r.get("Ticker") or "").strip()
+                tit = float(r.get("Títulos") or 0.0)
+                val_act = float(r.get("Valor Actual (€)") or 0.0)
+                inv = float(r.get("Invertido (€)") or 0.0)
+                info_d = metricas_div.get(tk, {})
+
+                div_acc_orig = float(info_d.get("div_anual_accion") or 0.0)
+                moneda_d = info_d.get("moneda") or str(r.get("Divisa") or "EUR").upper()
+                tasa_fx = float(fx_map.get(moneda_d, 1.0))
+
+                div_anio_eur = div_acc_orig * tasa_fx * tit
+                div_mes_eur = div_anio_eur / 12.0
+                yield_actual = (div_anio_eur / val_act * 100.0) if val_act > 0 else 0.0
+                yoc_est = (div_anio_eur / inv * 100.0) if inv > 0 else 0.0
+                cagr_5y = info_d.get("cagr_5y")
+
+                filas_div_tbl.append(
+                    {
+                        "Acción": f"{r['Empresa']} ({tk})" if tk and tk != "—" else r["Empresa"],
+                        "Rent. por Dividendo (%)": round(yield_actual, 2),
+                        "Crec. Dividendo 5Y (%)": cagr_5y,
+                        "Dividendo/Mes (€)": round(div_mes_eur, 2),
+                        "Dividendo/Año (€)": round(div_anio_eur, 2),
+                        "Rent. sobre Coste (%)": round(yoc_est, 2),
+                    }
+                )
+
+            df_div_tbl = pd.DataFrame(filas_div_tbl).sort_values(
+                by="Rent. sobre Coste (%)", ascending=False
+            ).reset_index(drop=True)
+
+            # Fila de totales ponderados de la cartera
+            tot_div_anio = df_div_tbl["Dividendo/Año (€)"].sum()
+            tot_div_mes = tot_div_anio / 12.0
+            tot_yield = (tot_div_anio / valor_total * 100.0) if valor_total > 0 else 0.0
+            tot_yoc = (tot_div_anio / invertido_total * 100.0) if invertido_total > 0 else 0.0
+
+            df_cagr_val = df_div_tbl.dropna(subset=["Crec. Dividendo 5Y (%)"])
+            if not df_cagr_val.empty and df_cagr_val["Dividendo/Año (€)"].sum() > 0:
+                tot_cagr = (
+                    (df_cagr_val["Crec. Dividendo 5Y (%)"] * df_cagr_val["Dividendo/Año (€)"]).sum()
+                    / df_cagr_val["Dividendo/Año (€)"].sum()
+                )
+            else:
+                tot_cagr = None
+
+            fila_total = pd.DataFrame(
+                [
+                    {
+                        "Acción": "Total de la cartera",
+                        "Rent. por Dividendo (%)": round(tot_yield, 2),
+                        "Crec. Dividendo 5Y (%)": round(tot_cagr, 2) if tot_cagr is not None else None,
+                        "Dividendo/Mes (€)": round(tot_div_mes, 2),
+                        "Dividendo/Año (€)": round(tot_div_anio, 2),
+                        "Rent. sobre Coste (%)": round(tot_yoc, 2),
+                    }
+                ]
+            )
+
+            df_div_final = pd.concat([df_div_tbl, fila_total], ignore_index=True)
+
+            st.dataframe(
+                df_div_final.style.format(
+                    {
+                        "Rent. por Dividendo (%)": "{:.2f}%",
+                        "Crec. Dividendo 5Y (%)": lambda v: "—" if pd.isna(v) else f"{v:+.2f}%",
+                        "Dividendo/Mes (€)": "{:,.2f} €",
+                        "Dividendo/Año (€)": "{:,.2f} €",
+                        "Rent. sobre Coste (%)": "{:.2f}%",
+                    }
+                ).map(_color_positivo_negativo, subset=["Crec. Dividendo 5Y (%)"]),
+                use_container_width=True,
+                hide_index=True,
+            )
