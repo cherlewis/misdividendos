@@ -156,6 +156,79 @@ def obtener_cotizaciones_y_divisas(tickers_tuple: tuple, monedas_extra_tuple: tu
     return cotizaciones, fx_a_eur, datetime.now().strftime("%H:%M:%S")
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def obtener_metricas_dividendos_5y(tickers_tuple: tuple):
+    """
+    Descarga en paralelo desde Yahoo Finance el dividendo anual estimado por acción
+    (dividendRate / suma últimos 12 meses) y el crecimiento compuesto 5Y (CAGR)
+    de cada ticker. Cacheado 1 hora (3600 s).
+    """
+    tickers_unicos = sorted({str(t).strip() for t in tickers_tuple if t and str(t).strip() and t != "—"})
+    resultado = {}
+
+    def _fetch_div_5y(ticker: str):
+        try:
+            tk = yf.Ticker(ticker)
+            divs = tk.dividends
+            if divs is None or divs.empty:
+                return ticker, {"div_anual_accion": 0.0, "cagr_5y": None, "moneda": None}
+
+            # Normalizamos índice de fechas sin zona horaria
+            idx = pd.to_datetime(divs.index).tz_localize(None)
+            s_divs = pd.Series(divs.values, index=idx).sort_index()
+
+            ahora = pd.Timestamp.now().tz_localize(None)
+            hace_1y = ahora - pd.Timedelta(days=365)
+            hace_5y = ahora - pd.Timedelta(days=365 * 5)
+            hace_6y = ahora - pd.Timedelta(days=365 * 6)
+
+            div_12m = float(s_divs[s_divs.index >= hace_1y].sum())
+            div_hace_5y = float(s_divs[(s_divs.index >= hace_6y) & (s_divs.index < hace_5y)].sum())
+
+            cagr_5y = None
+            if div_12m > 0 and div_hace_5y > 0:
+                cagr_5y = ((div_12m / div_hace_5y) ** (1.0 / 5.0) - 1.0) * 100.0
+
+            moneda = None
+            div_rate = None
+            try:
+                fi = tk.fast_info
+                moneda = fi.get("currency")
+            except Exception:
+                pass
+            if div_12m <= 0:
+                try:
+                    info = tk.info or {}
+                    div_rate = info.get("dividendRate")
+                    if not moneda:
+                        moneda = info.get("currency")
+                except Exception:
+                    pass
+
+            div_anual = float(div_rate) if (div_rate and div_rate > 0) else div_12m
+            moneda_str = str(moneda or "").strip()
+            if moneda_str in ("GBp", "GBX"):
+                div_anual = div_anual / 100.0
+                moneda_str = "GBP"
+            else:
+                moneda_str = moneda_str.upper()
+
+            return ticker, {
+                "div_anual_accion": round(div_anual, 4),
+                "cagr_5y": round(cagr_5y, 2) if cagr_5y is not None else None,
+                "moneda": moneda_str,
+            }
+        except Exception:
+            return ticker, {"div_anual_accion": 0.0, "cagr_5y": None, "moneda": None}
+
+    if tickers_unicos:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+            for tk_name, data in executor.map(_fetch_div_5y, tickers_unicos):
+                resultado[tk_name] = data
+
+    return resultado
+
+
 def _formatear_ratio_derechos(valor: float) -> str:
     """Formatea 20.0 -> '20' y 2.75 -> '2,75' para mostrar equivalencias limpias."""
     if abs(valor - round(valor)) < 1e-6:
