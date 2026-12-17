@@ -15,6 +15,7 @@ def cols(*nombres) -> str:
 class Tablas:
     DERECHOS = "GestionDerechos"
     EQUIVALENCIA_DERECHOS = "EquivalenciaDerechos"
+    OPERACIONES_CORP = "OperacionesCorporativas"
     COMPRA_VENTA = "MovimientosCompraVenta"
     EMPRESAS = "Empresas"
     DIVIDENDOS = "MovimientosDividendos"
@@ -85,4 +86,18 @@ class ColEquivalenciaDerechos:
     NOMBRE_AMPLIACION = "nombre_ampliacion"
     DERECHOS_GRATIS = "derechos_gratis"
     DERECHOS_POR_ACCION = "derechos_por_accion"
+    NOTAS = "notas"
+
+
+class ColOperacionesCorp:
+    ID = "id"
+    CREATED_AT = "created_at"
+    FECHA_EFECTIVA = "fecha_efectiva"
+    TIPO = "tipo"
+    EMPRESA = "empresa"
+    ISIN_ORIGEN = "isin_origen"
+    ISIN_DESTINO = "isin_destino"
+    RATIO_NUEVO = "ratio_nuevo"
+    RATIO_ANTIGUO = "ratio_antiguo"
+    PCT_COSTE = "pct_coste"
     NOTAS = "notas"
