@@ -1,6 +1,7 @@
 import pandas as pd
 import streamlit as st
 from config_ui import PALETA_TWEENVEST
+from modulos.graficos_dividendos import mostrar_graficos_dividendos_mensuales
 from modulos.motor_cartera import (
     calcular_cartera_completa,
     obtener_cotizaciones_y_divisas,
@@ -117,12 +118,13 @@ def mostrar_cartera():
     # ==========================================
     # 📑 PESTAÑAS DE MI CARTERA
     # ==========================================
-    tab_pos, tab_dist, tab_lotes, tab_ventas = st.tabs(
+    tab_pos, tab_dist, tab_lotes, tab_ventas, tab_divs = st.tabs(
         [
             "📊 Posiciones Activas",
             "🥧 Distribución por Peso Real",
             "🔍 Lotes FIFO (Auditoría)",
             "💰 Ventas Realizadas",
+            "📅 Dividendos Mensuales",
         ]
     )
 
@@ -437,3 +439,9 @@ def mostrar_cartera():
                 file_name="Ventas_Realizadas_FIFO.csv",
                 mime="text/csv",
             )
+
+    # -------------------------------------------------------------
+    # TAB 5: EVOLUCIÓN Y COMPARATIVA MENSUAL DE DIVIDENDOS
+    # -------------------------------------------------------------
+    with tab_divs:
+        mostrar_graficos_dividendos_mensuales()
