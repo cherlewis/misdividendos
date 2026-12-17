@@ -8,6 +8,7 @@ from schema_db import (
     ColCompraVenta as CV,
     ColEmpresas as E,
     ColEquivalenciaDerechos as EQ,
+    ColOperacionesCorp as OC,
 )
 from utils import get_supabase
 
@@ -60,7 +61,6 @@ def obtener_cotizaciones_y_divisas(tickers_tuple: tuple, monedas_extra_tuple: tu
             cierre_ant = None
             moneda = None
 
-            # 1) Intento rápido vía fast_info
             try:
                 fi = tk.fast_info
                 precio = fi.get("lastPrice") or fi.get("last_price") or fi.get("regularMarketPrice")
@@ -69,7 +69,6 @@ def obtener_cotizaciones_y_divisas(tickers_tuple: tuple, monedas_extra_tuple: tu
             except Exception:
                 pass
 
-            # 2) Fallback seguro vía histórico de 5 días
             if not precio or pd.isna(precio) or float(precio) <= 0:
                 hist = tk.history(period="5d")
                 if not hist.empty and "Close" in hist.columns:
@@ -85,7 +84,6 @@ def obtener_cotizaciones_y_divisas(tickers_tuple: tuple, monedas_extra_tuple: tu
             cierre_ant = float(cierre_ant) if cierre_ant and not pd.isna(cierre_ant) and float(cierre_ant) > 0 else precio
             moneda_str = str(moneda or "").strip()
 
-            # En Londres (Yahoo Finance), muchas acciones cotizan en peniques (GBp / GBX)
             if moneda_str in ("GBp", "GBX"):
                 precio = precio / 100.0
                 cierre_ant = cierre_ant / 100.0
@@ -109,7 +107,6 @@ def obtener_cotizaciones_y_divisas(tickers_tuple: tuple, monedas_extra_tuple: tu
                 if data:
                     cotizaciones[tk_name] = data
 
-    # Recopilamos todas las divisas distintas de EUR para descargar su tipo de cambio
     divisas_necesarias = set()
     for info in cotizaciones.values():
         m = info.get("moneda", "")
@@ -155,12 +152,7 @@ def _formatear_ratio_derechos(valor: float) -> str:
 
 
 def obtener_equivalencia_derechos():
-    """
-    Descarga la tabla independiente EquivalenciaDerechos desde Supabase con la fecha de
-    liberación de derechos, empresa, nombre de ampliación, derechos gratis recibidos
-    y derechos por 1 acción (admitiendo enteros y decimales como 2,75).
-    Devuelve (df_equivalencias, error_msg).
-    """
+    """Descarga la tabla independiente EquivalenciaDerechos desde Supabase."""
     try:
         supabase = get_supabase()
         datos = _leer_tabla_completa(supabase, Tablas.EQUIVALENCIA_DERECHOS)
@@ -200,19 +192,121 @@ def obtener_equivalencia_derechos():
     return df_eq, None
 
 
+def obtener_operaciones_corporativas():
+    """
+    Descarga la tabla OperacionesCorporativas desde Supabase.
+    Si la tabla aún no existe, devuelve lista vacía sin romper la app.
+    """
+    try:
+        supabase = get_supabase()
+        datos = _leer_tabla_completa(supabase, Tablas.OPERACIONES_CORP)
+    except Exception:
+        return []
+
+    ops = []
+    for r in datos or []:
+        f_ef = pd.to_datetime(r.get(OC.FECHA_EFECTIVA), errors="coerce")
+        if pd.isna(f_ef):
+            continue
+        isin_ori = str(r.get(OC.ISIN_ORIGEN) or "").strip().upper()
+        isin_dst = str(r.get(OC.ISIN_DESTINO) or isin_ori).strip().upper()
+        ratio_n = float(r.get(OC.RATIO_NUEVO) or 1.0)
+        ratio_a = float(r.get(OC.RATIO_ANTIGUO) or 1.0)
+        pct_c = float(r.get(OC.PCT_COSTE) if r.get(OC.PCT_COSTE) is not None else 100.0)
+        tipo_oc = str(r.get(OC.TIPO) or "CANJE").strip().upper()
+
+        if not isin_ori or ratio_a <= 0 or ratio_n <= 0:
+            continue
+
+        ops.append(
+            {
+                "id": int(r.get(OC.ID) or 0),
+                "fecha_dt": f_ef,
+                "fecha_str": f_ef.strftime("%Y-%m-%d"),
+                "tipo": tipo_oc,
+                "empresa": str(r.get(OC.EMPRESA) or isin_ori).strip().upper(),
+                "isin_origen": isin_ori,
+                "isin_destino": isin_dst,
+                "factor": ratio_n / ratio_a,
+                "pct_coste": max(0.0, min(100.0, pct_c)),
+                "notas": str(r.get(OC.NOTAS) or "").strip(),
+            }
+        )
+
+    ops.sort(key=lambda x: (x["fecha_dt"], x["id"]))
+    return ops
+
+
+def _aplicar_operacion_corporativa(op: dict, lotes_por_isin: dict, EPS: float):
+    """
+    Aplica una operación corporativa sobre los lotes FIFO abiertos de isin_origen:
+      - CANJE / SPLIT / CONTRASPLIT: traslada títulos * factor y 100% del coste a isin_destino.
+      - SPINOFF: mantiene la matriz (con coste * (1 - pct_coste/100)) y crea lotes nuevos en
+                 isin_destino (con títulos * factor y coste * (pct_coste/100)), conservando fecha FIFO.
+    """
+    isin_ori = op["isin_origen"]
+    isin_dst = op["isin_destino"]
+    factor = op["factor"]
+    pct_coste = op["pct_coste"] / 100.0
+    tipo_oc = op["tipo"]
+
+    lotes_ori = [lt for lt in lotes_por_isin.get(isin_ori, []) if lt["titulos"] > EPS]
+    if not lotes_ori:
+        return
+
+    lotes_por_isin.setdefault(isin_dst, [])
+
+    if tipo_oc == "SPINOFF":
+        nuevos_lotes_ori = []
+        for lt in lotes_ori:
+            coste_dst = lt["coste_total"] * pct_coste
+            coste_ori = lt["coste_total"] - coste_dst
+            tit_dst = lt["titulos"] * factor
+
+            lt_mod = dict(lt)
+            lt_mod["coste_total"] = coste_ori
+            nuevos_lotes_ori.append(lt_mod)
+
+            lotes_por_isin[isin_dst].append(
+                {
+                    "fecha": lt["fecha"],
+                    "titulos": tit_dst,
+                    "coste_total": coste_dst,
+                    "origen": f"{lt['origen']} (Spin-off {op['fecha_str']})",
+                }
+            )
+        lotes_por_isin[isin_ori] = nuevos_lotes_ori
+    else:
+        # CANJE / SPLIT / CONTRASPLIT
+        if isin_ori == isin_dst:
+            for lt in lotes_ori:
+                lt["titulos"] = lt["titulos"] * factor
+                lt["origen"] = f"{lt['origen']} ({tipo_oc.capitalize()} {op['fecha_str']})"
+            lotes_por_isin[isin_ori] = lotes_ori
+        else:
+            for lt in lotes_ori:
+                lotes_por_isin[isin_dst].append(
+                    {
+                        "fecha": lt["fecha"],
+                        "titulos": lt["titulos"] * factor,
+                        "coste_total": lt["coste_total"],
+                        "origen": f"{lt['origen']} ({tipo_oc.capitalize()} {op['fecha_str']})",
+                    }
+                )
+            lotes_por_isin[isin_ori] = []
+
+
 def calcular_cartera_completa(cargar_cotizaciones: bool = True):
     """
-    Lee MovimientosCompraVenta, Empresas y MovimientosDividendos desde Supabase,
-    ejecuta el motor FIFO + Scrips Liberados (AL) y devuelve:
-      - df_posiciones: Cartera activa (títulos > 0) enriquecida con precios y dividendos
-      - df_lotes: Detalle de cada lote FIFO abierto (útil para auditoría y control fiscal)
-      - df_ventas: Historial de ventas realizadas con plusvalía/minusvalía FIFO
-      - meta: Diccionario con tipos de cambio, hora actualización, avisos y tipos detectados
+    Lee MovimientosCompraVenta, Empresas, OperacionesCorporativas y MovimientosDividendos
+    desde Supabase, ejecuta el motor FIFO + Scrips Liberados (AL) + Operaciones Corporativas
+    (splits, contrasplits, canjes de ISIN y spin-offs).
     """
     supabase = get_supabase()
 
     movs_data = _leer_tabla_completa(supabase, Tablas.COMPRA_VENTA)
     emp_data = _leer_tabla_completa(supabase, Tablas.EMPRESAS)
+    ops_corp = obtener_operaciones_corporativas()
     try:
         divs_data = _leer_tabla_completa(
             supabase,
@@ -229,6 +323,7 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
         "sin_ticker": [],
         "tipos_operacion_detectados": [],
         "total_movimientos": len(movs_data),
+        "operaciones_corporativas": len(ops_corp),
     }
 
     if not movs_data:
@@ -266,20 +361,25 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
         lambda r: _clasificar_tipo_operacion(r["_tipo_raw"], r["_imp_total"]), axis=1
     )
 
-    # Orden crítico para operaciones en la MISMA fecha:
-    # 0 = LIBERADA (se reparte solo entre lotes anteriores a esa fecha, NO sobre el bloque AD del mismo scrip)
-    # 1 = COMPRA (compras normales y compras de derechos AD)
-    # 2 = VENTA (consume lotes disponibles hasta ese momento)
     prioridad_cat = {"LIBERADA": 0, "COMPRA": 1, "VENTA": 2}
     df_movs["_prioridad"] = df_movs["_categoria"].map(prioridad_cat).fillna(1)
     df_movs = df_movs.sort_values(by=["_fecha_dt", "_prioridad", "_id_ord"], ascending=[True, True, True])
 
-    # 3. Motor FIFO por ISIN
+    # 3. Motor FIFO por ISIN intercalando OperacionesCorporativas en su fecha efectiva
     lotes_por_isin = {}
     ventas_realizadas = []
     EPS = 1e-5
+    idx_oc = 0
 
     for _, row in df_movs.iterrows():
+        fecha_mov_dt = row["_fecha_dt"]
+
+        # Aplicamos cualquier operación corporativa cuya fecha sea <= fecha del movimiento actual
+        if pd.notna(fecha_mov_dt):
+            while idx_oc < len(ops_corp) and ops_corp[idx_oc]["fecha_dt"] <= fecha_mov_dt:
+                _aplicar_operacion_corporativa(ops_corp[idx_oc], lotes_por_isin, EPS)
+                idx_oc += 1
+
         isin = row["_isin"]
         if not isin or row["_titulos"] <= EPS:
             continue
@@ -287,8 +387,8 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
         cat = row["_categoria"]
         titulos = float(row["_titulos"])
         fecha_str = (
-            row["_fecha_dt"].strftime("%Y-%m-%d")
-            if pd.notna(row["_fecha_dt"])
+            fecha_mov_dt.strftime("%Y-%m-%d")
+            if pd.notna(fecha_mov_dt)
             else str(row.get(CV.FECHA_EJECUCION) or "")
         )
         imp_total = float(row["_imp_total"])
@@ -315,7 +415,6 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
             lotes_abiertos = [lt for lt in lotes_por_isin[isin] if lt["titulos"] > EPS]
             total_previo = sum(lt["titulos"] for lt in lotes_abiertos)
             if total_previo > EPS:
-                # Reparto proporcional exacto según criterio AEAT (Art. 37.1.a LIRPF)
                 for lt in lotes_abiertos:
                     peso = lt["titulos"] / total_previo
                     lt["titulos"] += titulos * peso
@@ -378,6 +477,11 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
                     "Rentabilidad (%)": round(pct_plus, 2),
                 }
             )
+
+    # Aplicamos operaciones corporativas posteriores al último movimiento registrado
+    while idx_oc < len(ops_corp):
+        _aplicar_operacion_corporativa(ops_corp[idx_oc], lotes_por_isin, EPS)
+        idx_oc += 1
 
     # 4. Agregación de dividendos históricos y últimos 12 meses (TTM) por ISIN
     divs_hist_neto = {}
@@ -475,7 +579,7 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
             }
         )
 
-    # 6. Descarga de cotizaciones en vivo y tipos de cambio (con caché de 15 min)
+    # 6. Descarga de cotizaciones en vivo y tipos de cambio
     cotizaciones, fx_a_eur, hora_precios = ({}, {"EUR": 1.0}, None)
     if cargar_cotizaciones and tickers_a_consultar:
         cotizaciones, fx_a_eur, hora_precios = obtener_cotizaciones_y_divisas(
