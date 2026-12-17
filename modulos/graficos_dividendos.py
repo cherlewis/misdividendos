@@ -1,0 +1,173 @@
+from datetime import datetime
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+from schema_db import Tablas
+from utils import formatear_moneda, get_supabase
+
+
+MESES_ES = [
+    "Ene", "Feb", "Mar", "Abr", "May", "Jun",
+    "Jul", "Ago", "Sep", "Oct", "Nov", "Dic",
+]
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cargar_dividendos_supabase() -> pd.DataFrame:
+    """Descarga todos los registros de MovimientosDividendos paginando de 1000 en 1000."""
+    supabase = get_supabase()
+    acumulado = []
+    inicio = 0
+    lote = 1000
+    while True:
+        res = (
+            supabase.table(Tablas.DIVIDENDOS)
+            .select("fecha, empresa, bruto_ing, neto_ing, ejercicio_fiscal")
+            .range(inicio, inicio + lote - 1)
+            .execute()
+        )
+        datos = res.data or []
+        acumulado.extend(datos)
+        if len(datos) < lote:
+            break
+        inicio += lote
+
+    if not acumulado:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(acumulado)
+    df["fecha_dt"] = pd.to_datetime(df["fecha"], errors="coerce")
+    df = df.dropna(subset=["fecha_dt"]).copy()
+    df["anio"] = df["fecha_dt"].dt.year.astype(int)
+    df["mes_num"] = df["fecha_dt"].dt.month.astype(int)
+    df["mes_nombre"] = df["mes_num"].apply(lambda m: MESES_ES[m - 1])
+    df["bruto_ing"] = pd.to_numeric(df["bruto_ing"], errors="coerce").fillna(0.0)
+    df["neto_ing"] = pd.to_numeric(df["neto_ing"], errors="coerce").fillna(0.0)
+    return df
+
+
+def mostrar_graficos_dividendos_mensuales():
+    """
+    Muestra dos gráficos de barras con Plotly:
+      1) Dividendos por mes del año en curso (Ene - Dic).
+      2) Comparativa mensual de todos los años (barras agrupadas por mes).
+    """
+    st.markdown("### 📅 Evolución Mensual de Dividendos")
+
+    try:
+        df = _cargar_dividendos_supabase()
+    except Exception as e:
+        st.error(f"❌ Error al cargar `{Tablas.DIVIDENDOS}` para los gráficos: {e}")
+        return
+
+    if df.empty:
+        st.info("Todavía no hay dividendos registrados en la base de datos para generar los gráficos.")
+        return
+
+    col_opt1, col_opt2, col_opt3 = st.columns([1.2, 1.2, 2.0])
+    with col_opt1:
+        tipo_importe = st.radio(
+            "Mostrar importes en:",
+            ["Neto (€)", "Bruto (€)"],
+            horizontal=True,
+            key="graf_div_tipo_importe",
+        )
+    col_val = "neto_ing" if tipo_importe.startswith("Neto") else "bruto_ing"
+    etiqueta_val = "Dividendo Neto (€)" if tipo_importe.startswith("Neto") else "Dividendo Bruto (€)"
+
+    anios_disponibles = sorted(df["anio"].unique().tolist(), reverse=True)
+    anio_actual = datetime.now().year
+    anio_default = anio_actual if anio_actual in anios_disponibles else anios_disponibles[0]
+
+    with col_opt2:
+        anio_sel = st.selectbox(
+            "Año del primer gráfico:",
+            options=anios_disponibles,
+            index=anios_disponibles.index(anio_default),
+            key="graf_div_anio_actual",
+        )
+
+    with col_opt3:
+        anios_comp = st.multiselect(
+            "Años a comparar (segundo gráfico):",
+            options=sorted(anios_disponibles),
+            default=sorted(anios_disponibles),
+            key="graf_div_anios_comp",
+        )
+
+    # ---------------------------------------------------------
+    # GRÁFICO 1: Dividendos por mes del año seleccionado (2026)
+    # ---------------------------------------------------------
+    df_anio = (
+        df[df["anio"] == anio_sel]
+        .groupby("mes_num", as_index=False)[col_val]
+        .sum()
+    )
+    base_meses = pd.DataFrame({"mes_num": list(range(1, 13)), "mes_nombre": MESES_ES})
+    df_g1 = base_meses.merge(df_anio, on="mes_num", how="left").fillna({col_val: 0.0})
+
+    total_anio = df_g1[col_val].sum()
+    media_mensual = total_anio / 12.0
+    st.markdown(
+        f"**{anio_sel}** · Total: **{formatear_moneda(total_anio)}** · Media mensual: **{formatear_moneda(media_mensual)}**"
+    )
+
+    fig1 = px.bar(
+        df_g1,
+        x="mes_nombre",
+        y=col_val,
+        text=df_g1[col_val].apply(lambda v: f"{v:,.0f} €".replace(",", ".") if v > 0 else ""),
+        title=f"Dividendos por mes — {anio_sel} ({tipo_importe})",
+        labels={"mes_nombre": "Mes", col_val: etiqueta_val},
+        color_discrete_sequence=["#2E86DE"],
+    )
+    fig1.update_traces(textposition="outside", hovertemplate="<b>%{x}</b><br>%{y:,.2f} €<extra></extra>")
+    fig1.update_layout(
+        xaxis={"categoryorder": "array", "categoryarray": MESES_ES},
+        yaxis_title=etiqueta_val,
+        xaxis_title="",
+        margin=dict(t=50, b=20, l=20, r=20),
+        height=380,
+    )
+    st.plotly_chart(fig1, use_container_width=True)
+
+    # ---------------------------------------------------------
+    # GRÁFICO 2: Comparativa mensual de todos los años
+    # ---------------------------------------------------------
+    if anios_comp:
+        df_comp = (
+            df[df["anio"].isin(anios_comp)]
+            .groupby(["anio", "mes_num"], as_index=False)[col_val]
+            .sum()
+        )
+        # Rellenar combinaciones (año, mes) faltantes con 0 para que los grupos queden alineados
+        grid = pd.MultiIndex.from_product(
+            [sorted(anios_comp), list(range(1, 13))],
+            names=["anio", "mes_num"],
+        ).to_frame(index=False)
+        grid["mes_nombre"] = grid["mes_num"].apply(lambda m: MESES_ES[m - 1])
+        df_g2 = grid.merge(df_comp, on=["anio", "mes_num"], how="left").fillna({col_val: 0.0})
+        df_g2["Año"] = df_g2["anio"].astype(str)
+
+        fig2 = px.bar(
+            df_g2,
+            x="mes_nombre",
+            y=col_val,
+            color="Año",
+            barmode="group",
+            title=f"Comparativa mensual por año ({tipo_importe})",
+            labels={"mes_nombre": "Mes", col_val: etiqueta_val, "Año": "Año"},
+            color_discrete_sequence=px.colors.qualitative.Set2,
+        )
+        fig2.update_traces(hovertemplate="<b>%{x} (%{fullData.name})</b><br>%{y:,.2f} €<extra></extra>")
+        fig2.update_layout(
+            xaxis={"categoryorder": "array", "categoryarray": MESES_ES},
+            yaxis_title=etiqueta_val,
+            xaxis_title="",
+            legend_title_text="Año",
+            margin=dict(t=50, b=20, l=20, r=20),
+            height=420,
+        )
+        st.plotly_chart(fig2, use_container_width=True)
+    else:
+        st.info("Selecciona al menos un año para ver la comparativa mensual.")
