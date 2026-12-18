@@ -12,6 +12,7 @@ from schema_db import (
     ColCompraVenta as CV,
     ColEmpresas as E,
     ColEquivalenciaDerechos as EQ,
+    ColOperacionesCorp as OC,
     cols,
 )
 from utils import (
@@ -765,8 +766,7 @@ def mostrar_gestor_derechos():
     k4.metric("Acciones por Scrip / DRIP", int(acciones_scrip_tot))
 
     st.markdown("<br>", unsafe_allow_html=True)
-
-    tab_pdf, tab_pend, tab_drip, tab_reg, tab_hist, tab_eq = st.tabs(
+    tab_pdf, tab_pend, tab_drip, tab_reg, tab_hist, tab_eq, tab_opcorp = st.tabs(
         [
             "📄 Subir PDFs de Derechos (Automático)",
             "⏳ Pendientes (Cerrar y pasar a Cartera)",
@@ -774,6 +774,7 @@ def mostrar_gestor_derechos():
             "➕ Registro Manual / Scrip Gratis",
             "📜 Histórico Completo",
             "📋 Equivalencias",
+            "🔄 Ops. Corporativas",
         ]
     )
 
@@ -1834,6 +1835,144 @@ def mostrar_gestor_derechos():
                                 st.rerun()
                             except Exception as e:
                                 st.error(f"❌ Error al eliminar: {e}")
+
+    # -------------------------------------------------------------
+    # PESTAÑA 7: OPERACIONES CORPORATIVAS (SPLIT, CONTRASPLIT, CANJE, SPINOFF)
+    # -------------------------------------------------------------
+    with tab_opcorp:
+        st.subheader("🔄 Operaciones Corporativas (Splits, Contrasplits, Canjes y Spin-offs)")
+        st.caption(
+            "Registra aquí tus splits (ej. 1→4), contrasplits (ej. Mondi 10:11), canjes de ISIN o spin-offs "
+            "(ej. 3M → Solventum). El motor FIFO de **Mi Cartera** los aplicará automáticamente sin alterar `MovimientosCompraVenta`."
+        )
+
+        try:
+            res_oc = (
+                supabase.table(Tablas.OPERACIONES_CORP)
+                .select("*")
+                .order(OC.FECHA_EFECTIVA, desc=True)
+                .execute()
+            )
+            df_oc = pd.DataFrame(res_oc.data) if res_oc.data else pd.DataFrame()
+        except Exception as e:
+            st.warning(f"⚠️ No se pudo leer la tabla `{Tablas.OPERACIONES_CORP}` en Supabase.")
+            st.caption(f"Detalle técnico: {e}")
+            df_oc = None
+
+        if df_oc is not None:
+            # 1) Listado actual
+            if df_oc.empty:
+                st.info("Todavía no hay operaciones corporativas registradas.")
+            else:
+                cols_oc_ver = [
+                    c
+                    for c in [
+                        OC.ID,
+                        OC.FECHA_EFECTIVA,
+                        OC.TIPO,
+                        OC.EMPRESA,
+                        OC.ISIN_ORIGEN,
+                        OC.ISIN_DESTINO,
+                        OC.RATIO_NUEVO,
+                        OC.RATIO_ANTIGUO,
+                        OC.PCT_COSTE,
+                        OC.NOTAS,
+                    ]
+                    if c in df_oc.columns
+                ]
+                st.dataframe(df_oc[cols_oc_ver], use_container_width=True, hide_index=True)
+
+            st.markdown("---")
+
+            # 2) Formulario para añadir nueva operación corporativa
+            with st.expander("➕ Añadir nueva Operación Corporativa", expanded=df_oc.empty):
+                with st.form("form_add_op_corp", clear_on_submit=True):
+                    oc1, oc2, oc3 = st.columns([1.1, 1.1, 1.8])
+                    f_ef_oc = oc1.date_input("📅 Fecha efectiva", value=datetime.now().date())
+                    tipo_oc = oc2.selectbox(
+                        "🏷️ Tipo",
+                        options=["SPINOFF", "SPLIT", "CONTRASPLIT", "CANJE"],
+                        help="Usa SPINOFF para escisiones (3M → Solventum, Unilever → Magnum), SPLIT/CONTRASPLIT para multiplicar/agrupar acciones y CANJE para cambios de ISIN.",
+                    )
+                    emp_oc = oc3.text_input("🏢 Empresa (origen)", placeholder="Ej. 3M COMPANY, MONDI PLC...")
+
+                    oc4, oc5 = st.columns(2)
+                    isin_ori_oc = oc4.text_input("🆔 ISIN Origen", placeholder="Ej. US88579Y1010")
+                    isin_dst_oc = oc5.text_input(
+                        "🆔 ISIN Destino (si es el mismo, déjalo igual)",
+                        placeholder="Ej. US83444M1018 (Solventum)",
+                    )
+
+                    oc6, oc7, oc8 = st.columns(3)
+                    r_nuevo_oc = oc6.number_input(
+                        "⚖️ Ratio Nuevo (recibes)",
+                        min_value=0.0001,
+                        value=1.0,
+                        step=1.0,
+                        format="%.4f",
+                    )
+                    r_ant_oc = oc7.number_input(
+                        "⚖️ Ratio Antiguo (por cada)",
+                        min_value=0.0001,
+                        value=4.0,
+                        step=1.0,
+                        format="%.4f",
+                    )
+                    pct_coste_oc = oc8.number_input(
+                        "💯 % Coste traspasado",
+                        min_value=0.0,
+                        max_value=100.0,
+                        value=100.0,
+                        step=0.1,
+                        format="%.3f",
+                        help="100% para SPLIT/CONTRASPLIT/CANJE. En un SPINOFF pon el % fiscal que se lleva la nueva empresa (ej. ~9.5% en Solventum).",
+                    )
+
+                    notas_oc = st.text_input("📝 Notas (opcional)", placeholder="Ej. Spin-off 1 Solventum por cada 4 3M")
+
+                    if st.form_submit_button("💾 Guardar Operación Corporativa", type="primary", use_container_width=True):
+                        if not emp_oc.strip() or not isin_ori_oc.strip():
+                            st.warning("⚠️ El nombre de la empresa y el ISIN de origen son obligatorios.")
+                        else:
+                            try:
+                                isin_ori_limp = isin_ori_oc.strip().upper()
+                                isin_dst_limp = isin_dst_oc.strip().upper() or isin_ori_limp
+                                supabase.table(Tablas.OPERACIONES_CORP).insert(
+                                    {
+                                        OC.FECHA_EFECTIVA: f_ef_oc.strftime("%Y-%m-%d"),
+                                        OC.TIPO: tipo_oc,
+                                        OC.EMPRESA: emp_oc.strip().upper(),
+                                        OC.ISIN_ORIGEN: isin_ori_limp,
+                                        OC.ISIN_DESTINO: isin_dst_limp,
+                                        OC.RATIO_NUEVO: float(r_nuevo_oc),
+                                        OC.RATIO_ANTIGUO: float(r_ant_oc),
+                                        OC.PCT_COSTE: float(pct_coste_oc),
+                                        OC.NOTAS: notas_oc.strip(),
+                                    }
+                                ).execute()
+                                st.success(f"✅ Operación corporativa **{tipo_oc}** de **{emp_oc.strip().upper()}** guardada.")
+                                time.sleep(1.2)
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"❌ Error al guardar en `{Tablas.OPERACIONES_CORP}`: {e}")
+
+            # 3) Eliminar un registro existente
+            if not df_oc.empty:
+                with st.expander("🗑️ Eliminar una operación corporativa"):
+                    opts_oc_del = [
+                        f"ID {int(r[OC.ID])} | {r[OC.FECHA_EFECTIVA]} | {r[OC.TIPO]} | {r[OC.EMPRESA]} ({r[OC.ISIN_ORIGEN]} → {r[OC.ISIN_DESTINO]})"
+                        for _, r in df_oc.iterrows()
+                    ]
+                    sel_oc_del = st.selectbox("Selecciona registro a eliminar:", opts_oc_del, key="sel_oc_del")
+                    if st.button("❌ Borrar operación corporativa", key="btn_del_oc"):
+                        id_oc_del = int(sel_oc_del.split(" | ")[0].replace("ID ", ""))
+                        try:
+                            supabase.table(Tablas.OPERACIONES_CORP).delete().eq(OC.ID, id_oc_del).execute()
+                            st.success("🗑️ Operación corporativa eliminada.")
+                            time.sleep(1)
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"❌ Error al eliminar: {e}")
 
 
 ### ==========================================
