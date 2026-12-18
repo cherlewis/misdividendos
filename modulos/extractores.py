@@ -401,6 +401,13 @@ def mostrar_dividendos_excel():
             return mapa_empresas_isin[isin_val]
         if valor_pdf:
             v_norm = re.sub(r"\s+", " ", valor_pdf.upper()).strip()
+            # 1) Si el texto corresponde a un derecho (.D), resolvemos primero vía MAP_DERECHOS_MATRIZ
+            prefijo_d = next((k for k in MAP_DERECHOS_MATRIZ if k in v_norm), None)
+            if prefijo_d:
+                emp_mat, isin_mat = MAP_DERECHOS_MATRIZ[prefijo_d]
+                if isin_mat in mapa_empresas_isin:
+                    return mapa_empresas_isin[isin_mat]
+                return {"empresa": emp_mat, "pais": "España" if isin_mat.startswith("ES") else "", "isin": isin_mat}
             if v_norm in mapa_empresas_nombre:
                 return mapa_empresas_nombre[v_norm]
             v_sin_par = re.sub(r"\s*\([^)]*\)\s*", "", v_norm).strip()
