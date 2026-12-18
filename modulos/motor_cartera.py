@@ -537,6 +537,16 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
                     factor_ajuste = total_ceil / total_dst
                     for lt in nuevos_dst:
                         lt["titulos"] *= factor_ajuste
+            # En un CONTRASPLIT, redondeamos el total al entero más cercano (ej. 22.22 -> 22)
+            elif tipo_op_c == "CONTRASPLIT":
+                lotes_cs = nuevos_ori if isin_dst == isin_ori else nuevos_dst
+                if lotes_cs:
+                    total_cs = sum(lt["titulos"] for lt in lotes_cs)
+                    total_round = round(total_cs)
+                    if total_cs > 0 and total_round != total_cs:
+                        factor_ajuste = total_round / total_cs
+                        for lt in lotes_cs:
+                            lt["titulos"] *= factor_ajuste
 
             lotes_por_isin[isin_ori] = nuevos_ori
             if nuevos_dst:
