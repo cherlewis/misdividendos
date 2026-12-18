@@ -200,3 +200,73 @@ def mostrar_graficos_dividendos_mensuales():
         height=380,
     )
     st.plotly_chart(fig3, use_container_width=True)
+
+    # ---------------------------------------------------------
+    # RESUMEN DE CRECIMIENTO: AÑO A AÑO Y CAGR (PRIMER -> ÚLTIMO)
+    # ---------------------------------------------------------
+    if len(df_anual) >= 2:
+        df_anual_calc = df_anual.sort_values("anio").reset_index(drop=True).copy()
+        df_anual_calc["Var. YoY (%)"] = df_anual_calc[col_val].pct_change() * 100.0
+
+        anio_ini = int(df_anual_calc.loc[0, "anio"])
+        anio_fin = int(df_anual_calc.loc[len(df_anual_calc) - 1, "anio"])
+        val_ini = float(df_anual_calc.loc[0, col_val])
+        val_fin = float(df_anual_calc.loc[len(df_anual_calc) - 1, col_val])
+        n_periodos = anio_fin - anio_ini
+
+        cagr_total = None
+        if n_periodos > 0 and val_ini > 0 and val_fin > 0:
+            cagr_total = ((val_fin / val_ini) ** (1.0 / n_periodos) - 1.0) * 100.0
+
+        var_acum = ((val_fin - val_ini) / val_ini * 100.0) if val_ini > 0 else None
+
+        m1, m2, m3 = st.columns(3)
+        m1.metric(
+            f"CAGR ({anio_ini} → {anio_fin})",
+            f"{cagr_total:+.2f}%".replace(".", ",") if cagr_total is not None else "—",
+            help=f"Tasa anual compuesta en {n_periodos} años ({formatear_moneda(val_ini)} → {formatear_moneda(val_fin)}).",
+        )
+        m2.metric(
+            f"Variación acumulada ({anio_ini} → {anio_fin})",
+            f"{var_acum:+.2f}%".replace(".", ",") if var_acum is not None else "—",
+        )
+        ultimo_yoy = df_anual_calc.loc[len(df_anual_calc) - 1, "Var. YoY (%)"]
+        m3.metric(
+            f"Último salto ({anio_fin - 1} → {anio_fin})",
+            f"{ultimo_yoy:+.2f}%".replace(".", ",") if pd.notna(ultimo_yoy) else "—",
+        )
+
+        df_yoy_tbl = pd.DataFrame(
+            {
+                "Periodo": [
+                    f"{int(df_anual_calc.loc[i - 1, 'anio'])} → {int(df_anual_calc.loc[i, 'anio'])}"
+                    for i in range(1, len(df_anual_calc))
+                ],
+                "Anterior (€)": [
+                    round(float(df_anual_calc.loc[i - 1, col_val]), 2)
+                    for i in range(1, len(df_anual_calc))
+                ],
+                "Actual (€)": [
+                    round(float(df_anual_calc.loc[i, col_val]), 2)
+                    for i in range(1, len(df_anual_calc))
+                ],
+                "Variación (%)": [
+                    round(float(df_anual_calc.loc[i, "Var. YoY (%)"]), 2)
+                    if pd.notna(df_anual_calc.loc[i, "Var. YoY (%)"])
+                    else None
+                    for i in range(1, len(df_anual_calc))
+                ],
+            }
+        )
+
+        st.dataframe(
+            df_yoy_tbl.style.format(
+                {
+                    "Anterior (€)": "{:,.2f} €",
+                    "Actual (€)": "{:,.2f} €",
+                    "Variación (%)": lambda v: "—" if pd.isna(v) else f"{v:+.2f}%",
+                }
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
