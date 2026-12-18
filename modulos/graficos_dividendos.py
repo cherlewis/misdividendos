@@ -171,3 +171,32 @@ def mostrar_graficos_dividendos_mensuales():
         st.plotly_chart(fig2, use_container_width=True)
     else:
         st.info("Selecciona al menos un año para ver la comparativa mensual.")
+
+    # ---------------------------------------------------------
+    # GRÁFICO 3: Comparativa anual (todos los años con datos)
+    # ---------------------------------------------------------
+    df_anual = (
+        df.groupby("anio", as_index=False)[col_val]
+        .sum()
+        .sort_values("anio")
+    )
+    df_anual["Año"] = df_anual["anio"].astype(str)
+
+    fig3 = px.bar(
+        df_anual,
+        x="Año",
+        y=col_val,
+        text=df_anual[col_val].apply(lambda v: f"{v:,.0f} €".replace(",", ".") if v > 0 else ""),
+        title=f"Comparativa anual de dividendos — Todos los años ({tipo_importe})",
+        labels={"Año": "Año", col_val: etiqueta_val},
+        color_discrete_sequence=["#00B894"],
+    )
+    fig3.update_traces(textposition="outside", hovertemplate="<b>%{x}</b><br>%{y:,.2f} €<extra></extra>")
+    fig3.update_layout(
+        xaxis={"type": "category"},
+        yaxis_title=etiqueta_val,
+        xaxis_title="",
+        margin=dict(t=50, b=20, l=20, r=20),
+        height=380,
+    )
+    st.plotly_chart(fig3, use_container_width=True)
