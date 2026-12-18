@@ -1,5 +1,6 @@
 import concurrent.futures
 from datetime import datetime, timedelta
+import math
 import os
 import sys
 import pandas as pd
@@ -527,6 +528,15 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
                         nuevos_ori.append(lt_conv)
                     else:
                         nuevos_dst.append(lt_conv)
+
+            # En un SPINOFF, el bróker suele redondear al alza las acciones recibidas (ej. 3.75 -> 4)
+            if tipo_op_c == "SPINOFF" and nuevos_dst:
+                total_dst = sum(lt["titulos"] for lt in nuevos_dst)
+                total_ceil = math.ceil(total_dst - 1e-9)
+                if total_ceil > total_dst > 0:
+                    factor_ajuste = total_ceil / total_dst
+                    for lt in nuevos_dst:
+                        lt["titulos"] *= factor_ajuste
 
             lotes_por_isin[isin_ori] = nuevos_ori
             if nuevos_dst:
