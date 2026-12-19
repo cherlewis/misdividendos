@@ -230,6 +230,67 @@ def mostrar_cartera():
             col_metrica = "Valor Actual (€)" if modo_dist == "Valor Actual (€)" else "Invertido (€)"
             etiqueta_modo = "Peso Real" if modo_dist == "Valor Actual (€)" else "Peso Invertido"
 
+            with st.container(border=True):
+                st.subheader(f"Top 10 Empresas en Cartera ({etiqueta_modo})")
+                tot_top10 = df_pos[col_metrica].sum()
+                df_top10 = (
+                    df_pos.sort_values(col_metrica, ascending=False)
+                    .head(10)[["Empresa", col_metrica]]
+                    .copy()
+                )
+                df_top10["Peso (%)"] = (
+                    (df_top10[col_metrica] / tot_top10 * 100).round(2) if tot_top10 > 0 else 0.0
+                )
+                st.vega_lite_chart(
+                    df_top10,
+                    {
+                        "background": "transparent",
+                        "height": 310,
+                        "mark": {
+                            "type": "bar",
+                            "cornerRadiusTopLeft": 6,
+                            "cornerRadiusTopRight": 6,
+                            "color": "#00D4AA",
+                            "tooltip": True,
+                        },
+                        "encoding": {
+                            "x": {
+                                "field": "Empresa",
+                                "type": "nominal",
+                                "sort": "-y",
+                                "axis": {
+                                    "labelColor": "#CBD5E1",
+                                    "domainColor": "#1A315B",
+                                    "tickColor": "#1A315B",
+                                    "title": None,
+                                    "labelAngle": -25,
+                                },
+                            },
+                            "y": {
+                                "field": col_metrica,
+                                "type": "quantitative",
+                                "axis": {
+                                    "labelColor": "#CBD5E1",
+                                    "gridColor": "#1A315B",
+                                    "domainColor": "#1A315B",
+                                    "tickColor": "#1A315B",
+                                    "title": col_metrica,
+                                    "titleColor": "#94A8C7",
+                                    "format": ",.0f",
+                                },
+                            },
+                            "tooltip": [
+                                {"field": "Empresa", "type": "nominal"},
+                                {"field": col_metrica, "type": "quantitative", "format": ",.2f"},
+                                {"field": "Peso (%)", "type": "quantitative", "title": "% Cartera", "format": ".2f"},
+                            ],
+                        },
+                        "config": {"view": {"stroke": "transparent"}},
+                    },
+                    use_container_width=True,
+                    theme=None,
+                )
+
             col_g1, col_g2 = st.columns(2)
 
             with col_g1:
