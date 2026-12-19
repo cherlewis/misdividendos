@@ -2146,7 +2146,8 @@ def mostrar_gestor_manual():
                 sel_del = st.selectbox("📌 Selecciona para borrar:", opciones_del)
 
                 if st.button("❌ Eliminar Registro"):
-                    id_del = int(sel_del.split(" | ")[0].replace("ID ", ""))
+                    id_del = int(sel_del.split(" | ")[0].replace("ID: ", ""))
+
                     supabase.table(Tablas.DIVIDENDOS).delete().eq("id", id_del).execute()
                     st.success("🗑️ Eliminado.")
                     time.sleep(1)
