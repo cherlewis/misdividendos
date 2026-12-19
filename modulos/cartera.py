@@ -231,18 +231,18 @@ def mostrar_cartera():
             etiqueta_modo = "Peso Real" if modo_dist == "Valor Actual (€)" else "Peso Invertido"
 
             with st.container(border=True):
-                st.subheader(f"Top 10 Empresas en Cartera ({etiqueta_modo})")
-                tot_top10 = df_pos[col_metrica].sum()
-                df_top10 = (
+                st.subheader(f"Top 15 Empresas en Cartera ({etiqueta_modo})")
+                tot_top15 = df_pos[col_metrica].sum()
+                df_top15 = (
                     df_pos.sort_values(col_metrica, ascending=False)
-                    .head(10)[["Empresa", col_metrica]]
+                    .head(15)[["Empresa", col_metrica]]
                     .copy()
                 )
-                df_top10["Peso (%)"] = (
-                    (df_top10[col_metrica] / tot_top10 * 100).round(2) if tot_top10 > 0 else 0.0
+                df_top15["Peso (%)"] = (
+                    (df_top15[col_metrica] / tot_top15 * 100).round(2) if tot_top15 > 0 else 0.0
                 )
                 st.vega_lite_chart(
-                    df_top10,
+                    df_top15,
                     {
                         "background": "transparent",
                         "height": 310,
@@ -412,93 +412,36 @@ def mostrar_cartera():
                     theme=None,
                 )
 
-            col_g3, col_g4 = st.columns([2, 1])
-            with col_g3:
-                with st.container(border=True):
-                    st.subheader(f"Top 15 Posiciones por {etiqueta_modo} (%)")
-                    tot_top = df_pos[col_metrica].sum()
-                    df_top = df_pos.sort_values(col_metrica, ascending=False).head(15)[["Empresa", col_metrica]].copy()
-                    df_top["Peso (%)"] = (df_top[col_metrica] / tot_top * 100).round(2) if tot_top > 0 else 0.0
-                    st.vega_lite_chart(
-                        df_top,
-                        {
-                            "background": "transparent",
-                            "height": 330,
-                            "mark": {
-                                "type": "bar",
-                                "cornerRadiusTopLeft": 6,
-                                "cornerRadiusTopRight": 6,
-                                "color": "#0088E8",
-                                "tooltip": True,
+            with st.container(border=True):
+                st.subheader(f"Exposición por Divisa ({etiqueta_modo})")
+                df_div = df_pos.groupby("Divisa", as_index=False)[col_metrica].sum()
+                tot_div = df_div[col_metrica].sum()
+                df_div["Peso (%)"] = (df_div[col_metrica] / tot_div * 100).round(1) if tot_div > 0 else 0.0
+                st.vega_lite_chart(
+                    df_div,
+                    {
+                        "background": "transparent",
+                        "height": 330,
+                        "mark": {"type": "arc", "innerRadius": 55, "cornerRadius": 4, "tooltip": True},
+                        "encoding": {
+                            "theta": {"field": col_metrica, "type": "quantitative"},
+                            "color": {
+                                "field": "Divisa",
+                                "type": "nominal",
+                                "scale": {"range": PALETA_TWEENVEST},
+                                "legend": {"orient": "bottom", "labelColor": "#E2E8F0", "labelFontSize": 12, "title": None},
                             },
-                            "encoding": {
-                                "x": {
-                                    "field": "Empresa",
-                                    "type": "nominal",
-                                    "sort": "-y",
-                                    "axis": {
-                                        "labelColor": "#CBD5E1",
-                                        "domainColor": "#1A315B",
-                                        "tickColor": "#1A315B",
-                                        "title": None,
-                                        "labelAngle": -35,
-                                    },
-                                },
-                                "y": {
-                                    "field": "Peso (%)",
-                                    "type": "quantitative",
-                                    "axis": {
-                                        "labelColor": "#CBD5E1",
-                                        "gridColor": "#1A315B",
-                                        "domainColor": "#1A315B",
-                                        "tickColor": "#1A315B",
-                                        "title": "% Cartera",
-                                        "titleColor": "#94A8C7",
-                                    },
-                                },
-                                "tooltip": [
-                                    {"field": "Empresa", "type": "nominal"},
-                                    {"field": "Peso (%)", "type": "quantitative", "format": ".2f"},
-                                    {"field": col_metrica, "type": "quantitative", "format": ",.2f"},
-                                ],
-                            },
-                            "config": {"view": {"stroke": "transparent"}},
+                            "tooltip": [
+                                {"field": "Divisa", "type": "nominal"},
+                                {"field": col_metrica, "type": "quantitative", "format": ",.2f"},
+                                {"field": "Peso (%)", "type": "quantitative", "title": "% Cartera"},
+                            ],
                         },
-                        use_container_width=True,
-                        theme=None,
-                    )
-
-            with col_g4:
-                with st.container(border=True):
-                    st.subheader(f"Exposición por Divisa ({etiqueta_modo})")
-                    df_div = df_pos.groupby("Divisa", as_index=False)[col_metrica].sum()
-                    tot_div = df_div[col_metrica].sum()
-                    df_div["Peso (%)"] = (df_div[col_metrica] / tot_div * 100).round(1) if tot_div > 0 else 0.0
-                    st.vega_lite_chart(
-                        df_div,
-                        {
-                            "background": "transparent",
-                            "height": 330,
-                            "mark": {"type": "arc", "innerRadius": 55, "cornerRadius": 4, "tooltip": True},
-                            "encoding": {
-                                "theta": {"field": col_metrica, "type": "quantitative"},
-                                "color": {
-                                    "field": "Divisa",
-                                    "type": "nominal",
-                                    "scale": {"range": PALETA_TWEENVEST},
-                                    "legend": {"orient": "bottom", "labelColor": "#E2E8F0", "labelFontSize": 12, "title": None},
-                                },
-                                "tooltip": [
-                                    {"field": "Divisa", "type": "nominal"},
-                                    {"field": col_metrica, "type": "quantitative", "format": ",.2f"},
-                                    {"field": "Peso (%)", "type": "quantitative", "title": "% Cartera"},
-                                ],
-                            },
-                            "config": {"view": {"stroke": "transparent"}},
-                        },
-                        use_container_width=True,
-                        theme=None,
-                    )
+                        "config": {"view": {"stroke": "transparent"}},
+                    },
+                    use_container_width=True,
+                    theme=None,
+                )
 
     # -------------------------------------------------------------
     # TAB 3: INSPECTOR DE LOTES FIFO ABIERTOS
