@@ -1,13 +1,12 @@
 import pandas as pd
 import streamlit as st
-from config_ui import PALETA_TWEENVEST
 from utils import get_supabase, formatear_moneda
 
 
 def mostrar_dashboard():
     st.markdown("## Cuadro de Mando · MiCartera")
     st.markdown(
-        "<p style='color: #94A8C7; margin-top:-10px;'>Visualización interactiva de tu diversificación y evolución histórica de dividendos.</p>",
+        "<p style='color: #94A8C7; margin-top:-10px;'>Visualización general de tu catálogo de activos y métricas clave.</p>",
         unsafe_allow_html=True,
     )
 
@@ -52,56 +51,6 @@ def mostrar_dashboard():
                 c2.metric("Sectores Diversificados", df_dash["Sector"].nunique())
                 c3.metric("Países en Cartera", df_dash["Pais"].nunique())
                 c4.metric("Dividendos Brutos (Hist.)", formatear_moneda(total_div_hist))
-
-                st.markdown("<br>", unsafe_allow_html=True)
-
-                with st.container(border=True):
-                    st.subheader("Análisis Detallado de Subsectores (Top 15)")
-                    df_sub = df_dash["Subsector"].value_counts().reset_index()
-                    df_sub.columns = ["Subsector", "Empresas"]
-                    df_sub = df_sub.sort_values("Empresas", ascending=False).head(15)
-                    st.vega_lite_chart(
-                        df_sub,
-                        {
-                            "background": "transparent",
-                            "height": 320,
-                            "mark": {
-                                "type": "bar",
-                                "cornerRadiusTopLeft": 6,
-                                "cornerRadiusTopRight": 6,
-                                "color": "#0088E8",
-                                "tooltip": True,
-                            },
-                            "encoding": {
-                                "x": {
-                                    "field": "Subsector",
-                                    "type": "nominal",
-                                    "sort": "-y",
-                                    "axis": {
-                                        "labelColor": "#CBD5E1",
-                                        "domainColor": "#1A315B",
-                                        "tickColor": "#1A315B",
-                                        "title": None,
-                                        "labelAngle": -35,
-                                    },
-                                },
-                                "y": {
-                                    "field": "Empresas",
-                                    "type": "quantitative",
-                                    "axis": {
-                                        "labelColor": "#CBD5E1",
-                                        "gridColor": "#1A315B",
-                                        "domainColor": "#1A315B",
-                                        "tickColor": "#1A315B",
-                                        "title": None,
-                                    },
-                                },
-                            },
-                            "config": {"view": {"stroke": "transparent"}},
-                        },
-                        use_container_width=True,
-                        theme=None,
-                    )
             else:
                 st.info("Aún no tienes empresas en tu base de datos. Ve a 'Gestor de Empresas' para añadir las primeras.")
 
