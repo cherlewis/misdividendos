@@ -1,4 +1,3 @@
-
 import pandas as pd
 import streamlit as st
 from config_ui import PALETA_TWEENVEST
