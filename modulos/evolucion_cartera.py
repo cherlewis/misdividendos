@@ -291,12 +291,13 @@ def _construir_serie_diaria_cartera():
                 p_raw = precios_df.at[d, tk]
                 if pd.notna(p_raw) and float(p_raw) > 0:
                     p_val = float(p_raw)
-                    if mon in ("GBX", "GBP") and tk.endswith(".L"):
-                        # Yahoo Finance suele devolver acciones de Londres (.L) en peniques (GBp)
-                        p_val = p_val / 100.0
+                    # En Yahoo Finance, los tickers de Londres (.L) cotizan casi siempre en peniques (GBp)
+                    if tk.upper().endswith(".L") or mon in ("GBX", "GBP", "GBP "):
+                        if tk.upper().endswith(".L"):
+                            p_val = p_val / 100.0
                         mon_fx = "GBP"
                     else:
-                        mon_fx = "GBP" if mon in ("GBX", "GBP") else mon
+                        mon_fx = mon
 
                     tasa = 1.0
                     par_fx = f"{mon_fx}EUR=X"
@@ -410,7 +411,7 @@ def mostrar_evolucion_temporal():
                 y=df_plot["Invertido (€)"],
                 name="Capital Invertido (€)",
                 mode="lines",
-                line=dict(color="#94A3B8", width=2, dash="dash"),
+                line=dict(color="#60A5FA", width=2.5, dash="dash"),
                 hovertemplate="%{x|%d/%m/%Y}<br>Invertido: <b>%{y:,.2f} €</b><extra></extra>",
             )
         )
@@ -420,9 +421,9 @@ def mostrar_evolucion_temporal():
                 y=df_plot["Valor Cartera (€)"],
                 name="Valor en Cartera (€)",
                 mode="lines",
-                line=dict(color="#00D4AA", width=2.5),
+                line=dict(color="#00D4AA", width=2.8),
                 fill="tonexty",
-                fillcolor="rgba(0, 212, 170, 0.12)",
+                fillcolor="rgba(0, 212, 170, 0.14)",
                 hovertemplate="%{x|%d/%m/%Y}<br>Valor: <b>%{y:,.2f} €</b><extra></extra>",
             )
         )
