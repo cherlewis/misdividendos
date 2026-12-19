@@ -391,7 +391,16 @@ def mostrar_graficos_dividendos_mensuales():
         fill_value=0.0,
     )
     cols_anios_ord = sorted(piv.columns.tolist())
-    piv = piv[cols_anios_ord]
+
+    # Si se selecciona un año concreto, filtramos también la tabla a ese año
+    if anio_emp_sel != "Todos los años":
+        anio_obj = int(anio_emp_sel)
+        if anio_obj in piv.columns:
+            piv = piv[[anio_obj]].copy()
+            cols_anios_ord = [anio_obj]
+    else:
+        piv = piv[cols_anios_ord]
+
     piv["Total (€)"] = piv.sum(axis=1)
     piv = piv.sort_values("Total (€)", ascending=False)
 
