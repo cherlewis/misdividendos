@@ -41,6 +41,7 @@ def _cargar_dividendos_supabase() -> pd.DataFrame:
     df["anio"] = df["fecha_dt"].dt.year.astype(int)
     df["mes_num"] = df["fecha_dt"].dt.month.astype(int)
     df["mes_nombre"] = df["mes_num"].apply(lambda m: MESES_ES[m - 1])
+    df["empresa"] = df["empresa"].fillna("Sin especificar").astype(str).str.strip().str.upper()
     df["bruto_ing"] = pd.to_numeric(df["bruto_ing"], errors="coerce").fillna(0.0)
     df["neto_ing"] = pd.to_numeric(df["neto_ing"], errors="coerce").fillna(0.0)
     return df
@@ -51,6 +52,8 @@ def mostrar_graficos_dividendos_mensuales():
     Muestra dos gráficos de barras con Plotly:
       1) Dividendos por mes del año en curso (Ene - Dic).
       2) Comparativa mensual de todos los años (barras agrupadas por mes).
+      3) Comparativa anual + resumen CAGR/YoY.
+      4) Dividendos anuales por empresa (gráfico y tabla pivotada).
     """
     st.markdown("### 📅 Evolución Mensual de Dividendos")
 
@@ -140,7 +143,6 @@ def mostrar_graficos_dividendos_mensuales():
             .groupby(["anio", "mes_num"], as_index=False)[col_val]
             .sum()
         )
-        # Rellenar combinaciones (año, mes) faltantes con 0 para que los grupos queden alineados
         grid = pd.MultiIndex.from_product(
             [sorted(anios_comp), list(range(1, 13))],
             names=["anio", "mes_num"],
@@ -270,3 +272,105 @@ def mostrar_graficos_dividendos_mensuales():
             use_container_width=True,
             hide_index=True,
         )
+
+    # ---------------------------------------------------------
+    # GRÁFICO Y TABLA: DIVIDENDOS ANUALES POR EMPRESA
+    # ---------------------------------------------------------
+    st.markdown("---")
+    st.markdown(f"#### 🏢 Dividendos Anuales por Empresa ({tipo_importe})")
+    st.caption(
+        "Compara cuánto aporta cada empresa año a año y detecta de un vistazo tus principales pagadores."
+    )
+
+    fe1, fe2 = st.columns([1.2, 1.2])
+    with fe1:
+        anio_emp_sel = st.selectbox(
+            "Año para el gráfico por empresa:",
+            options=["Todos los años"] + [str(a) for a in anios_disponibles],
+            key="graf_div_emp_anio",
+        )
+    with fe2:
+        top_n_emp = st.slider(
+            "Top empresas en el gráfico:",
+            min_value=5,
+            max_value=30,
+            value=15,
+            step=5,
+            key="graf_div_emp_topn",
+        )
+
+    df_emp_base = df if anio_emp_sel == "Todos los años" else df[df["anio"] == int(anio_emp_sel)]
+    df_emp_rank = (
+        df_emp_base.groupby("empresa", as_index=False)[col_val]
+        .sum()
+        .sort_values(col_val, ascending=False)
+        .head(top_n_emp)
+    )
+
+    if not df_emp_rank.empty:
+        fig_emp = px.bar(
+            df_emp_rank.sort_values(col_val, ascending=True),
+            x=col_val,
+            y="empresa",
+            orientation="h",
+            text=df_emp_rank.sort_values(col_val, ascending=True)[col_val].apply(
+                lambda v: f"{v:,.0f} €".replace(",", ".") if v > 0 else ""
+            ),
+            title=f"Top {len(df_emp_rank)} empresas por dividendos — {anio_emp_sel} ({tipo_importe})",
+            labels={"empresa": "Empresa", col_val: etiqueta_val},
+            color_discrete_sequence=["#60A5FA"],
+        )
+        fig_emp.update_traces(textposition="outside", hovertemplate="<b>%{y}</b><br>%{x:,.2f} €<extra></extra>")
+        fig_emp.update_layout(
+            xaxis_title=etiqueta_val,
+            yaxis_title="",
+            margin=dict(t=50, b=20, l=20, r=40),
+            height=max(320, 28 * len(df_emp_rank) + 90),
+        )
+        st.plotly_chart(fig_emp, use_container_width=True)
+
+    # Tabla pivotada Empresa x Año
+    piv = df.pivot_table(
+        index="empresa",
+        columns="anio",
+        values=col_val,
+        aggfunc="sum",
+        fill_value=0.0,
+    )
+    cols_anios_ord = sorted(piv.columns.tolist())
+    piv = piv[cols_anios_ord]
+    piv["Total (€)"] = piv.sum(axis=1)
+    piv = piv.sort_values("Total (€)", ascending=False)
+
+    total_global_emp = piv["Total (€)"].sum()
+    piv["Peso (%)"] = (
+        (piv["Total (€)"] / total_global_emp * 100.0) if total_global_emp > 0 else 0.0
+    )
+
+    fila_tot_emp = {c: piv[c].sum() for c in cols_anios_ord}
+    fila_tot_emp["Total (€)"] = total_global_emp
+    fila_tot_emp["Peso (%)"] = 100.0 if total_global_emp > 0 else 0.0
+
+    piv_reset = piv.reset_index().rename(columns={"empresa": "Empresa"})
+    piv_reset["Empresa"] = piv_reset["Empresa"].astype(str)
+    cols_anio_str = [str(a) for a in cols_anios_ord]
+    piv_reset.columns = ["Empresa"] + cols_anio_str + ["Total (€)", "Peso (%)"]
+
+    fila_total_df = pd.DataFrame(
+        [
+            ["TOTAL"]
+            + [fila_tot_emp[a] for a in cols_anios_ord]
+            + [fila_tot_emp["Total (€)"], fila_tot_emp["Peso (%)"]]
+        ],
+        columns=piv_reset.columns,
+    )
+    df_piv_final = pd.concat([piv_reset, fila_total_df], ignore_index=True)
+
+    formato_cols = {c: "{:,.2f} €" for c in cols_anio_str + ["Total (€)"]}
+    formato_cols["Peso (%)"] = "{:.2f}%"
+
+    st.dataframe(
+        df_piv_final.style.format(formato_cols),
+        use_container_width=True,
+        hide_index=True,
+    )
