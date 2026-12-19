@@ -221,13 +221,23 @@ def mostrar_cartera():
         if df_pos.empty:
             st.info("No hay posiciones activas para graficar.")
         else:
+            modo_dist = st.radio(
+                "Calcular distribución por:",
+                ["Valor Actual (€)", "Capital Invertido (€)"],
+                horizontal=True,
+                key="dist_modo_calculo",
+            )
+            col_metrica = "Valor Actual (€)" if modo_dist == "Valor Actual (€)" else "Invertido (€)"
+            etiqueta_modo = "Peso Real" if modo_dist == "Valor Actual (€)" else "Peso Invertido"
+
             col_g1, col_g2 = st.columns(2)
 
             with col_g1:
                 with st.container(border=True):
-                    st.subheader("Peso Real por País (€)")
-                    df_pais = df_pos.groupby("País", as_index=False)["Valor Actual (€)"].sum()
-                    df_pais["Peso (%)"] = (df_pais["Valor Actual (€)"] / df_pais["Valor Actual (€)"].sum() * 100).round(1)
+                    st.subheader(f"{etiqueta_modo} por País (€)")
+                    df_pais = df_pos.groupby("País", as_index=False)[col_metrica].sum()
+                    tot_pais = df_pais[col_metrica].sum()
+                    df_pais["Peso (%)"] = (df_pais[col_metrica] / tot_pais * 100).round(1) if tot_pais > 0 else 0.0
                     st.vega_lite_chart(
                         df_pais,
                         {
@@ -235,7 +245,7 @@ def mostrar_cartera():
                             "height": 290,
                             "mark": {"type": "arc", "innerRadius": 68, "cornerRadius": 4, "tooltip": True},
                             "encoding": {
-                                "theta": {"field": "Valor Actual (€)", "type": "quantitative"},
+                                "theta": {"field": col_metrica, "type": "quantitative"},
                                 "color": {
                                     "field": "País",
                                     "type": "nominal",
@@ -244,7 +254,7 @@ def mostrar_cartera():
                                 },
                                 "tooltip": [
                                     {"field": "País", "type": "nominal"},
-                                    {"field": "Valor Actual (€)", "type": "quantitative", "format": ",.2f"},
+                                    {"field": col_metrica, "type": "quantitative", "format": ",.2f"},
                                     {"field": "Peso (%)", "type": "quantitative", "title": "% Cartera"},
                                 ],
                             },
@@ -256,9 +266,10 @@ def mostrar_cartera():
 
             with col_g2:
                 with st.container(border=True):
-                    st.subheader("Peso Real por Sector (€)")
-                    df_sect = df_pos.groupby("Sector", as_index=False)["Valor Actual (€)"].sum()
-                    df_sect["Peso (%)"] = (df_sect["Valor Actual (€)"] / df_sect["Valor Actual (€)"].sum() * 100).round(1)
+                    st.subheader(f"{etiqueta_modo} por Sector (€)")
+                    df_sect = df_pos.groupby("Sector", as_index=False)[col_metrica].sum()
+                    tot_sect = df_sect[col_metrica].sum()
+                    df_sect["Peso (%)"] = (df_sect[col_metrica] / tot_sect * 100).round(1) if tot_sect > 0 else 0.0
                     st.vega_lite_chart(
                         df_sect,
                         {
@@ -266,7 +277,7 @@ def mostrar_cartera():
                             "height": 290,
                             "mark": {"type": "arc", "innerRadius": 68, "cornerRadius": 4, "tooltip": True},
                             "encoding": {
-                                "theta": {"field": "Valor Actual (€)", "type": "quantitative"},
+                                "theta": {"field": col_metrica, "type": "quantitative"},
                                 "color": {
                                     "field": "Sector",
                                     "type": "nominal",
@@ -275,7 +286,7 @@ def mostrar_cartera():
                                 },
                                 "tooltip": [
                                     {"field": "Sector", "type": "nominal"},
-                                    {"field": "Valor Actual (€)", "type": "quantitative", "format": ",.2f"},
+                                    {"field": col_metrica, "type": "quantitative", "format": ",.2f"},
                                     {"field": "Peso (%)", "type": "quantitative", "title": "% Cartera"},
                                 ],
                             },
@@ -286,10 +297,11 @@ def mostrar_cartera():
                     )
 
             with st.container(border=True):
-                st.subheader("Análisis Detallado de Subsectores (Top 15)")
-                df_sub = df_pos.groupby("Subsector", as_index=False)["Valor Actual (€)"].sum()
-                df_sub["Peso (%)"] = (df_sub["Valor Actual (€)"] / df_sub["Valor Actual (€)"].sum() * 100).round(2)
-                df_sub = df_sub.sort_values("Valor Actual (€)", ascending=False).head(15)
+                st.subheader(f"Análisis Detallado de Subsectores (Top 15 · {etiqueta_modo})")
+                df_sub = df_pos.groupby("Subsector", as_index=False)[col_metrica].sum()
+                tot_sub = df_sub[col_metrica].sum()
+                df_sub["Peso (%)"] = (df_sub[col_metrica] / tot_sub * 100).round(2) if tot_sub > 0 else 0.0
+                df_sub = df_sub.sort_values(col_metrica, ascending=False).head(15)
                 st.vega_lite_chart(
                     df_sub,
                     {
@@ -330,7 +342,7 @@ def mostrar_cartera():
                             "tooltip": [
                                 {"field": "Subsector", "type": "nominal"},
                                 {"field": "Peso (%)", "type": "quantitative", "format": ".2f"},
-                                {"field": "Valor Actual (€)", "type": "quantitative", "format": ",.2f"},
+                                {"field": col_metrica, "type": "quantitative", "format": ",.2f"},
                             ],
                         },
                         "config": {"view": {"stroke": "transparent"}},
@@ -342,8 +354,10 @@ def mostrar_cartera():
             col_g3, col_g4 = st.columns([2, 1])
             with col_g3:
                 with st.container(border=True):
-                    st.subheader("Top 15 Posiciones por Peso (%)")
-                    df_top = df_pos.head(15)[["Empresa", "Valor Actual (€)", "Peso (%)"]].copy()
+                    st.subheader(f"Top 15 Posiciones por {etiqueta_modo} (%)")
+                    tot_top = df_pos[col_metrica].sum()
+                    df_top = df_pos.sort_values(col_metrica, ascending=False).head(15)[["Empresa", col_metrica]].copy()
+                    df_top["Peso (%)"] = (df_top[col_metrica] / tot_top * 100).round(2) if tot_top > 0 else 0.0
                     st.vega_lite_chart(
                         df_top,
                         {
@@ -384,7 +398,7 @@ def mostrar_cartera():
                                 "tooltip": [
                                     {"field": "Empresa", "type": "nominal"},
                                     {"field": "Peso (%)", "type": "quantitative", "format": ".2f"},
-                                    {"field": "Valor Actual (€)", "type": "quantitative", "format": ",.2f"},
+                                    {"field": col_metrica, "type": "quantitative", "format": ",.2f"},
                                 ],
                             },
                             "config": {"view": {"stroke": "transparent"}},
@@ -395,9 +409,10 @@ def mostrar_cartera():
 
             with col_g4:
                 with st.container(border=True):
-                    st.subheader("Exposición por Divisa")
-                    df_div = df_pos.groupby("Divisa", as_index=False)["Valor Actual (€)"].sum()
-                    df_div["Peso (%)"] = (df_div["Valor Actual (€)"] / df_div["Valor Actual (€)"].sum() * 100).round(1)
+                    st.subheader(f"Exposición por Divisa ({etiqueta_modo})")
+                    df_div = df_pos.groupby("Divisa", as_index=False)[col_metrica].sum()
+                    tot_div = df_div[col_metrica].sum()
+                    df_div["Peso (%)"] = (df_div[col_metrica] / tot_div * 100).round(1) if tot_div > 0 else 0.0
                     st.vega_lite_chart(
                         df_div,
                         {
@@ -405,7 +420,7 @@ def mostrar_cartera():
                             "height": 330,
                             "mark": {"type": "arc", "innerRadius": 55, "cornerRadius": 4, "tooltip": True},
                             "encoding": {
-                                "theta": {"field": "Valor Actual (€)", "type": "quantitative"},
+                                "theta": {"field": col_metrica, "type": "quantitative"},
                                 "color": {
                                     "field": "Divisa",
                                     "type": "nominal",
@@ -414,7 +429,7 @@ def mostrar_cartera():
                                 },
                                 "tooltip": [
                                     {"field": "Divisa", "type": "nominal"},
-                                    {"field": "Valor Actual (€)", "type": "quantitative", "format": ",.2f"},
+                                    {"field": col_metrica, "type": "quantitative", "format": ",.2f"},
                                     {"field": "Peso (%)", "type": "quantitative", "title": "% Cartera"},
                                 ],
                             },
