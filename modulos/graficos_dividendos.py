@@ -49,11 +49,11 @@ def _cargar_dividendos_supabase() -> pd.DataFrame:
 
 def mostrar_graficos_dividendos_mensuales():
     """
-    Muestra dos gráficos de barras con Plotly:
+    Muestra gráficos de dividendos con Plotly:
       1) Dividendos por mes del año en curso (Ene - Dic).
       2) Comparativa mensual de todos los años (barras agrupadas por mes).
       3) Comparativa anual + resumen CAGR/YoY.
-      4) Dividendos anuales por empresa (gráfico y tabla pivotada).
+      4) Dividendos anuales por empresa: barras (€ + %), gráfico Donut (%) y tabla pivotada.
     """
     st.markdown("### 📅 Evolución Mensual de Dividendos")
 
@@ -274,24 +274,24 @@ def mostrar_graficos_dividendos_mensuales():
         )
 
     # ---------------------------------------------------------
-    # GRÁFICO Y TABLA: DIVIDENDOS ANUALES POR EMPRESA
+    # GRÁFICO Y TABLA: DIVIDENDOS ANUALES POR EMPRESA (€ y %)
     # ---------------------------------------------------------
     st.markdown("---")
     st.markdown(f"#### 🏢 Dividendos Anuales por Empresa ({tipo_importe})")
     st.caption(
-        "Compara cuánto aporta cada empresa año a año y detecta de un vistazo tus principales pagadores."
+        "Compara cuánto aporta cada empresa en euros y qué porcentaje representa sobre el total de dividendos."
     )
 
     fe1, fe2 = st.columns([1.2, 1.2])
     with fe1:
         anio_emp_sel = st.selectbox(
-            "Año para el gráfico por empresa:",
+            "Año para los gráficos por empresa:",
             options=["Todos los años"] + [str(a) for a in anios_disponibles],
             key="graf_div_emp_anio",
         )
     with fe2:
         top_n_emp = st.slider(
-            "Top empresas en el gráfico:",
+            "Top empresas en los gráficos:",
             min_value=5,
             max_value=30,
             value=15,
@@ -300,34 +300,87 @@ def mostrar_graficos_dividendos_mensuales():
         )
 
     df_emp_base = df if anio_emp_sel == "Todos los años" else df[df["anio"] == int(anio_emp_sel)]
-    df_emp_rank = (
+    df_emp_full = (
         df_emp_base.groupby("empresa", as_index=False)[col_val]
         .sum()
         .sort_values(col_val, ascending=False)
-        .head(top_n_emp)
+        .reset_index(drop=True)
+    )
+    total_periodo_emp = float(df_emp_full[col_val].sum())
+    df_emp_full["pct"] = (
+        (df_emp_full[col_val] / total_periodo_emp * 100.0) if total_periodo_emp > 0 else 0.0
     )
 
+    df_emp_rank = df_emp_full.head(top_n_emp).copy()
+
     if not df_emp_rank.empty:
-        fig_emp = px.bar(
-            df_emp_rank.sort_values(col_val, ascending=True),
-            x=col_val,
-            y="empresa",
-            orientation="h",
-            text=df_emp_rank.sort_values(col_val, ascending=True)[col_val].apply(
-                lambda v: f"{v:,.0f} €".replace(",", ".") if v > 0 else ""
-            ),
-            title=f"Top {len(df_emp_rank)} empresas por dividendos — {anio_emp_sel} ({tipo_importe})",
-            labels={"empresa": "Empresa", col_val: etiqueta_val},
-            color_discrete_sequence=["#60A5FA"],
-        )
-        fig_emp.update_traces(textposition="outside", hovertemplate="<b>%{y}</b><br>%{x:,.2f} €<extra></extra>")
-        fig_emp.update_layout(
-            xaxis_title=etiqueta_val,
-            yaxis_title="",
-            margin=dict(t=50, b=20, l=20, r=40),
-            height=max(320, 28 * len(df_emp_rank) + 90),
-        )
-        st.plotly_chart(fig_emp, use_container_width=True)
+        col_g_bar, col_g_pie = st.columns([1.25, 1.0])
+
+        with col_g_bar:
+            df_bar_plot = df_emp_rank.sort_values(col_val, ascending=True).copy()
+            fig_emp = px.bar(
+                df_bar_plot,
+                x=col_val,
+                y="empresa",
+                orientation="h",
+                custom_data=["pct"],
+                text=df_bar_plot.apply(
+                    lambda r: f"{r[col_val]:,.0f} € ({r['pct']:.1f}%)".replace(",", ".")
+                    if r[col_val] > 0
+                    else "",
+                    axis=1,
+                ),
+                title=f"Top {len(df_emp_rank)} empresas — {anio_emp_sel} ({tipo_importe})",
+                labels={"empresa": "Empresa", col_val: etiqueta_val},
+                color_discrete_sequence=["#60A5FA"],
+            )
+            fig_emp.update_traces(
+                textposition="outside",
+                hovertemplate="<b>%{y}</b><br>%{x:,.2f} €<br>Peso: <b>%{customdata[0]:.2f}%</b><extra></extra>",
+            )
+            fig_emp.update_layout(
+                xaxis_title=etiqueta_val,
+                yaxis_title="",
+                margin=dict(t=50, b=20, l=20, r=55),
+                height=max(360, 28 * len(df_emp_rank) + 90),
+            )
+            st.plotly_chart(fig_emp, use_container_width=True)
+
+        with col_g_pie:
+            df_pie_plot = df_emp_full.head(top_n_emp)[["empresa", col_val, "pct"]].copy()
+            resto_df = df_emp_full.iloc[top_n_emp:]
+            if not resto_df.empty and float(resto_df[col_val].sum()) > 0:
+                val_resto = float(resto_df[col_val].sum())
+                pct_resto = float(resto_df["pct"].sum())
+                df_pie_plot = pd.concat(
+                    [
+                        df_pie_plot,
+                        pd.DataFrame(
+                            [{"empresa": "OTRAS", col_val: val_resto, "pct": pct_resto}]
+                        ),
+                    ],
+                    ignore_index=True,
+                )
+
+            fig_pie = px.pie(
+                df_pie_plot,
+                names="empresa",
+                values=col_val,
+                hole=0.52,
+                title=f"% sobre el total de dividendos — {anio_emp_sel}",
+                color_discrete_sequence=px.colors.qualitative.Set3,
+            )
+            fig_pie.update_traces(
+                textposition="inside",
+                textinfo="percent",
+                hovertemplate="<b>%{label}</b><br>%{value:,.2f} €<br>Porcentaje: <b>%{percent}</b><extra></extra>",
+            )
+            fig_pie.update_layout(
+                margin=dict(t=50, b=20, l=10, r=10),
+                height=max(360, 28 * len(df_emp_rank) + 90),
+                legend=dict(orientation="v", yanchor="middle", y=0.5, font=dict(size=11)),
+            )
+            st.plotly_chart(fig_pie, use_container_width=True)
 
     # Tabla pivotada Empresa x Año
     piv = df.pivot_table(
