@@ -1,6 +1,7 @@
 import pandas as pd
 import streamlit as st
 from config_ui import PALETA_TWEENVEST
+from modulos.evolucion_cartera import mostrar_evolucion_temporal
 from modulos.graficos_dividendos import mostrar_graficos_dividendos_mensuales
 from modulos.motor_cartera import (
     calcular_cartera_completa,
@@ -119,9 +120,10 @@ def mostrar_cartera():
     # ==========================================
     # 📑 PESTAÑAS DE MI CARTERA
     # ==========================================
-    tab_pos, tab_dist, tab_lotes, tab_ventas, tab_divs = st.tabs(
+    tab_pos, tab_evo, tab_dist, tab_lotes, tab_ventas, tab_divs = st.tabs(
         [
             "📊 Posiciones Activas",
+            "📈 Evolución Temporal",
             "🥧 Distribución por Peso Real",
             "🔍 Lotes FIFO (Auditoría)",
             "💰 Ventas Realizadas",
@@ -207,7 +209,13 @@ def mostrar_cartera():
             )
 
     # -------------------------------------------------------------
-    # TAB 2: DISTRIBUCIÓN POR PESO REAL EN €
+    # TAB 2: EVOLUCIÓN TEMPORAL (VALOR, SIMPLE, NO REALIZADA, TWR)
+    # -------------------------------------------------------------
+    with tab_evo:
+        mostrar_evolucion_temporal()
+
+    # -------------------------------------------------------------
+    # TAB 3: DISTRIBUCIÓN POR PESO REAL EN €
     # -------------------------------------------------------------
     with tab_dist:
         if df_pos.empty:
