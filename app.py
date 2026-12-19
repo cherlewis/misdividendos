@@ -1,7 +1,6 @@
 import streamlit as st
 from config_ui import aplicar_tema_tweenvest
 from modulos.cartera import mostrar_cartera
-from modulos.dashboard import mostrar_dashboard
 from modulos.gestores import (
     mostrar_gestor_empresas,
     mostrar_gestor_derechos,
@@ -47,12 +46,6 @@ paginas = {
             icon=":material/account_balance_wallet:",
             url_path="cartera",
             default=True,
-        ),
-        st.Page(
-            mostrar_dashboard,
-            title="Cuadro de Mando",
-            icon=":material/space_dashboard:",
-            url_path="dashboard",
         ),
         st.Page(
             mostrar_gestor_empresas,
