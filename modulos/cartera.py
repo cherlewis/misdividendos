@@ -285,6 +285,60 @@ def mostrar_cartera():
                         theme=None,
                     )
 
+            with st.container(border=True):
+                st.subheader("Análisis Detallado de Subsectores (Top 15)")
+                df_sub = df_pos.groupby("Subsector", as_index=False)["Valor Actual (€)"].sum()
+                df_sub["Peso (%)"] = (df_sub["Valor Actual (€)"] / df_sub["Valor Actual (€)"].sum() * 100).round(2)
+                df_sub = df_sub.sort_values("Valor Actual (€)", ascending=False).head(15)
+                st.vega_lite_chart(
+                    df_sub,
+                    {
+                        "background": "transparent",
+                        "height": 320,
+                        "mark": {
+                            "type": "bar",
+                            "cornerRadiusTopLeft": 6,
+                            "cornerRadiusTopRight": 6,
+                            "color": "#0088E8",
+                            "tooltip": True,
+                        },
+                        "encoding": {
+                            "x": {
+                                "field": "Subsector",
+                                "type": "nominal",
+                                "sort": "-y",
+                                "axis": {
+                                    "labelColor": "#CBD5E1",
+                                    "domainColor": "#1A315B",
+                                    "tickColor": "#1A315B",
+                                    "title": None,
+                                    "labelAngle": -35,
+                                },
+                            },
+                            "y": {
+                                "field": "Peso (%)",
+                                "type": "quantitative",
+                                "axis": {
+                                    "labelColor": "#CBD5E1",
+                                    "gridColor": "#1A315B",
+                                    "domainColor": "#1A315B",
+                                    "tickColor": "#1A315B",
+                                    "title": "% Cartera",
+                                    "titleColor": "#94A8C7",
+                                },
+                            },
+                            "tooltip": [
+                                {"field": "Subsector", "type": "nominal"},
+                                {"field": "Peso (%)", "type": "quantitative", "format": ".2f"},
+                                {"field": "Valor Actual (€)", "type": "quantitative", "format": ",.2f"},
+                            ],
+                        },
+                        "config": {"view": {"stroke": "transparent"}},
+                    },
+                    use_container_width=True,
+                    theme=None,
+                )
+
             col_g3, col_g4 = st.columns([2, 1])
             with col_g3:
                 with st.container(border=True):
