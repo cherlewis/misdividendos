@@ -334,14 +334,91 @@ def _construir_serie_diaria_cartera():
                 "Fecha": d,
                 "Invertido (€)": round(invertido_dia, 2),
                 "Valor Cartera (€)": round(valor_dia, 2),
+                "Flujo (€)": round(flujo_dia, 2),
                 "No Realizada (€)": round(rent_no_real_eur, 2),
                 "No Realizada (%)": round(rent_no_real_pct, 2),
                 "Rent. Simple (%)": round(rent_simple_pct, 2),
                 "TWR (%)": round((twr_factor - 1.0) * 100.0, 2),
+                "TWR_Factor": twr_factor,
             }
         )
 
     return pd.DataFrame(filas_serie), None
+
+
+def _calcular_metricas_anuales_y_riesgo(df_plot: pd.DataFrame):
+    """Calcula KPIs de riesgo/retorno y la tabla de rentabilidad anual a partir de la serie diaria."""
+    df = df_plot.sort_values("Fecha").reset_index(drop=True).copy()
+    df["Año"] = df["Fecha"].dt.year.astype(int)
+
+    # Factor TWR re-basado a 1.0 al inicio del periodo seleccionado
+    f_ini_glob = float(df.loc[0, "TWR_Factor"]) if df.loc[0, "TWR_Factor"] > 0 else 1.0
+    df["_twr_rel"] = df["TWR_Factor"] / f_ini_glob
+    df["_ret_diario"] = df["_twr_rel"].pct_change().fillna(0.0)
+
+    # Drawdown global basado en la curva TWR
+    df["_pico_glob"] = df["_twr_rel"].cummax()
+    df["_dd_glob"] = (df["_twr_rel"] / df["_pico_glob"] - 1.0) * 100.0
+    idx_min_dd = df["_dd_glob"].idxmin()
+    max_dd_hist = float(df.loc[idx_min_dd, "_dd_glob"])
+    fecha_dd_hist = df.loc[idx_min_dd, "Fecha"].strftime("%d/%m/%Y")
+
+    # CAGR (TWR anualizado) y volatilidad anualizada
+    dias_tot = (df["Fecha"].iloc[-1] - df["Fecha"].iloc[0]).days
+    anios_tot = dias_tot / 365.25 if dias_tot > 0 else 0.0
+    twr_fin_rel = float(df["_twr_rel"].iloc[-1])
+    cagr = ((twr_fin_rel ** (1.0 / anios_tot)) - 1.0) * 100.0 if (anios_tot >= 0.25 and twr_fin_rel > 0) else None
+    volatilidad = float(df["_ret_diario"].std() * math.sqrt(252) * 100.0) if len(df) > 2 else 0.0
+
+    # Tabla anual
+    filas_anuales = []
+    anios = sorted(df["Año"].unique().tolist())
+    for i, anio in enumerate(anios):
+        df_a = df[df["Año"] == anio].copy()
+        if df_a.empty:
+            continue
+
+        if i == 0:
+            val_ini = float(df_a["Valor Cartera (€)"].iloc[0])
+            f_prev = float(df_a["TWR_Factor"].iloc[0])
+            aport_neta = float(df_a["Flujo (€)"].iloc[1:].sum()) if len(df_a) > 1 else 0.0
+        else:
+            df_prev = df[df["Año"] == anios[i - 1]]
+            val_ini = float(df_prev["Valor Cartera (€)"].iloc[-1])
+            f_prev = float(df_prev["TWR_Factor"].iloc[-1])
+            aport_neta = float(df_a["Flujo (€)"].sum())
+
+        val_fin = float(df_a["Valor Cartera (€)"].iloc[-1])
+        f_fin = float(df_a["TWR_Factor"].iloc[-1])
+        ganancia_eur = (val_fin - val_ini) - aport_neta
+        twr_anual = ((f_fin / f_prev) - 1.0) * 100.0 if f_prev > 0 else 0.0
+
+        # Máximo drawdown dentro del año
+        twr_a_rel = df_a["TWR_Factor"] / (f_prev if f_prev > 0 else 1.0)
+        dd_a = ((twr_a_rel / twr_a_rel.cummax()) - 1.0) * 100.0
+        max_dd_a = float(dd_a.min())
+
+        filas_anuales.append(
+            {
+                "Año": anio,
+                "Valor Inicial (€)": round(val_ini, 2),
+                "Aportación Neta (€)": round(aport_neta, 2),
+                "Ganancia / Pérdida (€)": round(ganancia_eur, 2),
+                "Valor Final (€)": round(val_fin, 2),
+                "TWR Anual (%)": round(twr_anual, 2),
+                "Máx. Drawdown (%)": round(max_dd_a, 2),
+            }
+        )
+
+    df_anual = pd.DataFrame(filas_anuales)
+    kpis = {
+        "cagr": cagr,
+        "max_dd": max_dd_hist,
+        "fecha_dd": fecha_dd_hist,
+        "volatilidad": volatilidad,
+        "anios_tot": anios_tot,
+    }
+    return df_anual, kpis
 
 
 def mostrar_evolucion_temporal():
@@ -492,9 +569,97 @@ def mostrar_evolucion_temporal():
     )
     st.plotly_chart(fig, use_container_width=True)
 
+    # ---------------------------------------------------------
+    # 📊 RENTABILIDAD ANUAL Y MÉTRICAS DE RIESGO
+    # ---------------------------------------------------------
+    st.markdown("---")
+    st.markdown("#### 📊 Rentabilidad Anual y Métricas de Riesgo")
+
+    df_anual, kpis = _calcular_metricas_anuales_y_riesgo(df_plot)
+
+    if not df_anual.empty:
+        mejor_fila = df_anual.loc[df_anual["TWR Anual (%)"].idxmax()]
+        peor_fila = df_anual.loc[df_anual["TWR Anual (%)"].idxmin()]
+
+        mk1, mk2, mk3, mk4 = st.columns(4)
+        mk1.metric(
+            "CAGR (TWR anualizado)",
+            f"{kpis['cagr']:+.2f}%".replace(".", ",") if kpis["cagr"] is not None else "—",
+            help="Rentabilidad media anual compuesta eliminando el efecto de aportaciones/retiradas.",
+        )
+        mk2.metric(
+            "Máx. Drawdown histórico",
+            f"{kpis['max_dd']:.2f}%".replace(".", ","),
+            delta=f"el {kpis['fecha_dd']}",
+            delta_color="off",
+        )
+        mk3.metric(
+            "Mejor / Peor año (TWR)",
+            f"{int(mejor_fila['Año'])}: {mejor_fila['TWR Anual (%)']:+.1f}%".replace(".", ","),
+            delta=f"{int(peor_fila['Año'])}: {peor_fila['TWR Anual (%)']:+.1f}%".replace(".", ","),
+            delta_color="off",
+        )
+        mk4.metric(
+            "Volatilidad anualizada",
+            f"{kpis['volatilidad']:.2f}%".replace(".", ","),
+            help="Desviación típica diaria anualizada (×√252) de la rentabilidad TWR.",
+        )
+
+        col_tbl, col_bar = st.columns([1.8, 1.0])
+        with col_tbl:
+            def _color_pnl(val):
+                try:
+                    n = float(val)
+                    if n > 0.005:
+                        return "color: #4ade80; font-weight: 600;"
+                    if n < -0.005:
+                        return "color: #f87171; font-weight: 600;"
+                except Exception:
+                    pass
+                return ""
+
+            st.dataframe(
+                df_anual.style.format(
+                    {
+                        "Valor Inicial (€)": "{:,.2f} €",
+                        "Aportación Neta (€)": "{:+,.2f} €",
+                        "Ganancia / Pérdida (€)": "{:+,.2f} €",
+                        "Valor Final (€)": "{:,.2f} €",
+                        "TWR Anual (%)": "{:+.2f}%",
+                        "Máx. Drawdown (%)": "{:.2f}%",
+                    }
+                ).map(_color_pnl, subset=["Ganancia / Pérdida (€)", "TWR Anual (%)"]),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        with col_bar:
+            colores = ["#00D4AA" if v >= 0 else "#F87171" for v in df_anual["TWR Anual (%)"]]
+            fig_anual = go.Figure(
+                go.Bar(
+                    x=df_anual["Año"].astype(str),
+                    y=df_anual["TWR Anual (%)"],
+                    marker_color=colores,
+                    text=[f"{v:+.1f}%" for v in df_anual["TWR Anual (%)"]],
+                    textposition="outside",
+                    hovertemplate="<b>%{x}</b><br>TWR: <b>%{y:+.2f}%</b><extra></extra>",
+                )
+            )
+            fig_anual.add_hline(y=0, line_dash="dot", line_color="#64748B")
+            fig_anual.update_layout(
+                template="plotly_dark",
+                title="TWR Anual (%)",
+                margin=dict(l=10, r=10, t=35, b=10),
+                height=260,
+                xaxis=dict(type="category", title=""),
+                yaxis=dict(title=""),
+                showlegend=False,
+            )
+            st.plotly_chart(fig_anual, use_container_width=True)
+
     with st.expander("📋 Ver serie histórica diaria (datos)"):
         st.dataframe(
-            df_plot.sort_values("Fecha", ascending=False),
+            df_plot.drop(columns=["TWR_Factor", "Flujo (€)"], errors="ignore").sort_values("Fecha", ascending=False),
             use_container_width=True,
             hide_index=True,
         )
