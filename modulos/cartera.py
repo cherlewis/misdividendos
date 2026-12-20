@@ -483,6 +483,12 @@ def mostrar_cartera():
     # -------------------------------------------------------------
     with tab_ventas:
         st.subheader("Ventas Realizadas y Plusvalías / Minusvalías (FIFO)")
+        st.info(
+            "📝 **Equivalencia de casillas en la Renta (Renta Web):**\n"
+            "- **Casilla 0328** (*Importe global de las transmisiones efectuadas*) equivale al **Valor de transmisión (€)**.\n"
+            "- **Casilla 0331** (*Valor de adquisición global de los valores transmitidos*) equivale al **Coste adquisición FIFO (€)**.\n"
+            "- **Casillas 0332, 0336, 0339** (*Ganancias patrimoniales*) equivalen a la **Plusvalía realizada (€)**."
+        )
         if df_ventas.empty:
             st.info("Todavía no hay ventas registradas en `MovimientosCompraVenta`.")
         else:
