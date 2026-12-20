@@ -3,6 +3,7 @@ from datetime import datetime
 import pandas as pd
 import pdfplumber
 import streamlit as st
+from schema_db import Tablas
 from utils import (
     euro_a_numero,
     formatear_moneda,
@@ -953,8 +954,6 @@ def mostrar_calculadora_plusvalias():
                 st.error(f"❌ Faltan datos. Operaciones detectadas:\n{operaciones}")
 
 
-
-
 # ==========================================
 # 💸 ASISTENTE DE RENTA WEB
 # ==========================================
@@ -1091,4 +1090,4 @@ def mostrar_asistente_renta():
             ),
             use_container_width=True,
             hide_index=True,
-        )
+        )5
