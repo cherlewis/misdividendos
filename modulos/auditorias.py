@@ -953,80 +953,142 @@ def mostrar_calculadora_plusvalias():
                 st.error(f"❌ Faltan datos. Operaciones detectadas:\n{operaciones}")
 
 
+
+
 # ==========================================
 # 💸 ASISTENTE DE RENTA WEB
 # ==========================================
 def mostrar_asistente_renta():
     st.markdown("## Asistente Fiscal: Casillas de la Renta")
     st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Sube tus PDFs de dividendos del año fiscal para calcular los importes exactos de las casillas 029 y 588.</p>",
+        "<p style='color: #8FA3C2; margin-top:-10px;'>Calcula los importes exactos de las casillas 029 y 588 directamente desde tu tabla <code>MovimientosDividendos</code> en Supabase.</p>",
         unsafe_allow_html=True,
     )
 
-    archivos_renta = st.file_uploader(
-        "Sube todos tus PDFs de dividendos del año aquí", type=["pdf"], accept_multiple_files=True, key="renta"
+    try:
+        supabase = get_supabase()
+        res_anios = supabase.table(Tablas.DIVIDENDOS).select("ejercicio_fiscal").execute()
+        anios_disp = sorted(
+            {int(r["ejercicio_fiscal"]) for r in (res_anios.data or []) if r.get("ejercicio_fiscal")},
+            reverse=True,
+        )
+    except Exception as e:
+        st.error(f"❌ Error al conectar con Supabase: {e}")
+        return
+
+    anio_defecto = datetime.now().year - 1
+    if not anios_disp:
+        st.info(f"Todavía no hay datos en `{Tablas.DIVIDENDOS}`. Sube tus dividendos primero.")
+        return
+
+    idx_defecto = anios_disp.index(anio_defecto) if anio_defecto in anios_disp else 0
+    ejercicio_sel = st.selectbox(
+        "📅 Selecciona el Año Fiscal a declarar:",
+        options=anios_disp,
+        index=idx_defecto,
+        key="renta_anio_fiscal_db",
     )
 
-    if archivos_renta:
-        resumen_fiscal = []
-        with st.spinner("Calculando impuestos..."):
-            for archivo in archivos_renta:
-                try:
-                    with pdfplumber.open(archivo) as pdf:
-                        texto = pdf.pages[0].extract_text()
-                        if texto:
-                            def extraer_val(etiqueta, txt):
-                                patron = etiqueta + r".*?([\d\.,]+\s*[A-Z€$]{1,3})"
-                                res = re.search(patron, txt, re.IGNORECASE | re.DOTALL)
-                                return euro_a_numero(res.group(1)) if res else 0.0
-
-                            bruto = extraer_val("bruto", texto)
-                            ret_origen = extraer_val("origen", texto)
-                            ret_destino = extraer_val("destino", texto) or extraer_val("Retención:", texto)
-                            resumen_fiscal.append(
-                                {
-                                    "Bruto": bruto,
-                                    "Ret_Origen": ret_origen,
-                                    "Ret_Destino": ret_destino,
-                                    "Es_Extranjero": ret_origen > 0,
-                                }
-                            )
-                except Exception:
-                    continue
-
-        if resumen_fiscal:
-            df_fiscal = pd.DataFrame(resumen_fiscal)
-            total_bruto = df_fiscal["Bruto"].sum()
-            total_ret_espana = df_fiscal["Ret_Destino"].sum()
-
-            df_ext = df_fiscal[df_fiscal["Es_Extranjero"] == True].copy()
-            df_ext["Max_Deduccion"] = df_ext["Bruto"] * 0.15
-            df_ext["Deduccion_Real"] = df_ext[["Ret_Origen", "Max_Deduccion"]].min(axis=1)
-            total_deduccion_588 = df_ext["Deduccion_Real"].sum()
-            total_bruto_extranjero = df_ext["Bruto"].sum()
-
-            st.success("¡Análisis fiscal completado!")
-            col_f1, col_f2 = st.columns(2)
-            with col_f1:
-                with st.container(border=True):
-                    st.subheader("📝 Casilla 029")
-                    st.caption("Rendimientos del capital mobiliario")
-                    st.metric("Ingresos íntegros (Bruto total)", f"{formato_numero_tabla(total_bruto)} €")
-                    st.metric("Retenciones (Pagado en España)", f"{formato_numero_tabla(total_ret_espana)} €")
-
-            with col_f2:
-                with st.container(border=True):
-                    st.subheader("🌍 Casilla 588")
-                    st.caption("Deducción por doble imposición internacional")
-                    st.metric("Importe para deducir", f"{formato_numero_tabla(total_deduccion_588)} €")
-                    st.caption(f"Calculado sobre un bruto extranjero de {formato_numero_tabla(total_bruto_extranjero)} €")
-
-            st.markdown("---")
-            with st.expander("💡 ¿Cómo rellenar esto en Renta Web?"):
-                st.markdown(
-                    f"""
-                    1. **En la Casilla 029:** Suma el importe de **{formato_numero_tabla(total_bruto)} €** en la columna de ingresos.
-                    2. **En la misma Casilla 029:** En el apartado de retenciones, asegúrate de que figuren los **{formato_numero_tabla(total_ret_espana)} €**.
-                    3. **En la Casilla 588:** Busca 'Doble Imposición Internacional'. En 'Rentas incluidas en la base del ahorro' pon el bruto extranjero ({formatear_moneda(total_bruto_extranjero)}) y en 'Impuesto pagado en el extranjero' pon **{formato_numero_tabla(total_deduccion_588)} €**.
-                    """
+    try:
+        with st.spinner(f"Cargando dividendos de {ejercicio_sel} desde `{Tablas.DIVIDENDOS}`..."):
+            res_movs = (
+                supabase.table(Tablas.DIVIDENDOS)
+                .select(
+                    "fecha, empresa, isin, pais, concepto, bruto_ing, ret_origen_ing, ret_destino_ing, neto_ing, Recupera_ret_origen"
                 )
+                .eq("ejercicio_fiscal", int(ejercicio_sel))
+                .order("fecha", desc=False)
+                .execute()
+            )
+    except Exception as e:
+        st.error(f"❌ Error al leer los dividendos de {ejercicio_sel}: {e}")
+        return
+
+    if not res_movs.data:
+        st.warning(f"ℹ️ No hay dividendos registrados en `{Tablas.DIVIDENDOS}` para el año {ejercicio_sel}.")
+        return
+
+    df_fiscal = pd.DataFrame(res_movs.data)
+    df_fiscal["Bruto"] = pd.to_numeric(df_fiscal.get("bruto_ing"), errors="coerce").fillna(0.0)
+    df_fiscal["Ret_Origen"] = pd.to_numeric(df_fiscal.get("ret_origen_ing"), errors="coerce").fillna(0.0)
+    df_fiscal["Ret_Destino"] = pd.to_numeric(df_fiscal.get("ret_destino_ing"), errors="coerce").fillna(0.0)
+    df_fiscal["Neto"] = pd.to_numeric(df_fiscal.get("neto_ing"), errors="coerce").fillna(0.0)
+    df_fiscal["Recupera_DB"] = pd.to_numeric(df_fiscal.get("Recupera_ret_origen"), errors="coerce").fillna(0.0)
+    df_fiscal["Es_Extranjero"] = df_fiscal["Ret_Origen"] > 0
+
+    total_bruto = float(df_fiscal["Bruto"].sum())
+    total_ret_espana = float(df_fiscal["Ret_Destino"].sum())
+    total_ret_origen = float(df_fiscal["Ret_Origen"].sum())
+
+    df_ext = df_fiscal[df_fiscal["Es_Extranjero"]].copy()
+    df_ext["Max_Deduccion"] = df_ext["Bruto"] * 0.15
+    df_ext["Deduccion_Calculada"] = df_ext[["Ret_Origen", "Max_Deduccion"]].min(axis=1)
+    # Si ya está calculado Recupera_ret_origen en la tabla (> 0), lo respetamos; si no, aplicamos el tope del 15%
+    df_ext["Deduccion_Real"] = df_ext.apply(
+        lambda r: r["Recupera_DB"] if r["Recupera_DB"] > 0 else r["Deduccion_Calculada"],
+        axis=1,
+    )
+
+    total_deduccion_588 = float(df_ext["Deduccion_Real"].sum()) if not df_ext.empty else 0.0
+    total_bruto_extranjero = float(df_ext["Bruto"].sum()) if not df_ext.empty else 0.0
+
+    st.success(f"¡Análisis fiscal de {ejercicio_sel} completado! ({len(df_fiscal)} movimientos analizados)")
+
+    col_f1, col_f2 = st.columns(2)
+    with col_f1:
+        with st.container(border=True):
+            st.subheader("📝 Casilla 029")
+            st.caption("Rendimientos del capital mobiliario")
+            st.metric("Ingresos íntegros (Bruto total)", f"{formato_numero_tabla(total_bruto)} €")
+            st.metric("Retenciones (Pagado en España)", f"{formato_numero_tabla(total_ret_espana)} €")
+
+    with col_f2:
+        with st.container(border=True):
+            st.subheader("🌍 Casilla 588")
+            st.caption("Deducción por doble imposición internacional")
+            st.metric("Importe para deducir", f"{formato_numero_tabla(total_deduccion_588)} €")
+            st.caption(
+                f"Calculado sobre un bruto extranjero de {formato_numero_tabla(total_bruto_extranjero)} € "
+                f"(retención origen total: {formato_numero_tabla(total_ret_origen)} €)"
+            )
+
+    st.markdown("---")
+    with st.expander("💡 ¿Cómo rellenar esto en Renta Web?"):
+        st.markdown(
+            f"""
+            1. **En la Casilla 029:** Suma el importe de **{formato_numero_tabla(total_bruto)} €** en la columna de ingresos.
+            2. **En la misma Casilla 029:** En el apartado de retenciones, asegúrate de que figuren los **{formato_numero_tabla(total_ret_espana)} €**.
+            3. **En la Casilla 588:** Busca 'Doble Imposición Internacional'. En 'Rentas incluidas en la base del ahorro' pon el bruto extranjero ({formatear_moneda(total_bruto_extranjero)}) y en 'Impuesto pagado en el extranjero' pon **{formato_numero_tabla(total_deduccion_588)} €**.
+            """
+        )
+
+    with st.expander(f"📋 Ver desglose de dividendos usados ({ejercicio_sel})"):
+        cols_ver = [
+            c
+            for c in [
+                "fecha",
+                "empresa",
+                "isin",
+                "pais",
+                "concepto",
+                "Bruto",
+                "Ret_Origen",
+                "Ret_Destino",
+                "Neto",
+                "Recupera_DB",
+            ]
+            if c in df_fiscal.columns
+        ]
+        st.dataframe(
+            df_fiscal[cols_ver].style.format(
+                {
+                    "Bruto": "{:,.2f} €",
+                    "Ret_Origen": "{:,.2f} €",
+                    "Ret_Destino": "{:,.2f} €",
+                    "Neto": "{:,.2f} €",
+                    "Recupera_DB": "{:,.2f} €",
+                }
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
