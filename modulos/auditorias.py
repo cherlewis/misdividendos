@@ -34,13 +34,15 @@ def mostrar_auditoria_pro():
             try:
                 supabase = get_supabase()
                 res_ing = (
-                    supabase.table("informefiscaling")
-                    .select("id, isin, empresa, importe_bruto, retencion_destino, retencion_origen, concepto, retencion_recuperable, pais")
+                    supabase.table(Tablas.INFORME_ING)
+                    .select(
+                        "id, isin, empresa, importe_bruto, retencion_destino, retencion_origen, concepto, retencion_recuperable, pais"
+                    )
                     .eq("ejercicio_fiscal", int(ejercicio_auditar))
                     .execute()
                 )
                 res_aeat = (
-                    supabase.table("informefiscalaeat")
+                    supabase.table(Tablas.INFORME_AEAT)
                     .select("id, isin, codigo_emisor, nombre_emisor, importe_integro, retenciones, clave")
                     .eq("ejercicio_fiscal", int(ejercicio_auditar))
                     .execute()
@@ -185,7 +187,12 @@ def mostrar_auditoria_pro():
                     col1.metric("Bruto Total (ING)", formatear_moneda(tot_bruto_ing))
                     col2.metric("Bruto Total (AEAT)", formatear_moneda(tot_bruto_aeat))
                     color_delta = "normal" if abs(dif_global_bruto) <= 1 else ("inverse" if dif_global_bruto < 0 else "off")
-                    col3.metric("Descuadre Global Bruto", f"{dif_global_bruto:,.2f} €", delta=round(dif_global_bruto, 2), delta_color=color_delta)
+                    col3.metric(
+                        "Descuadre Global Bruto",
+                        f"{dif_global_bruto:,.2f} €",
+                        delta=round(dif_global_bruto, 2),
+                        delta_color=color_delta,
+                    )
                     col4.metric(
                         "Bruto Extranjero (Resto)",
                         formatear_moneda(tot_bruto_extranjero),
@@ -214,7 +221,15 @@ def mostrar_auditoria_pro():
                     df_visual = df_cruce[[c for c in df_cruce.columns if c not in ["Pais", "Ret_Ori_ING"]]].copy()
                     fila_totales = {col: "" for col in df_visual.columns}
                     fila_totales["Estado"] = "TOTALES"
-                    for col in ["Bruto_ING", "Bruto_AEAT", "Dif_Bruto", "Ret_ING", "Ret_AEAT", "Dif_Ret", "Ret_Recuperable_ING"]:
+                    for col in [
+                        "Bruto_ING",
+                        "Bruto_AEAT",
+                        "Dif_Bruto",
+                        "Ret_ING",
+                        "Ret_AEAT",
+                        "Dif_Ret",
+                        "Ret_Recuperable_ING",
+                    ]:
                         if col in df_visual.columns:
                             fila_totales[col] = df_visual[col].sum()
                     df_visual = pd.concat([df_visual, pd.DataFrame([fila_totales])], ignore_index=True)
@@ -267,10 +282,16 @@ def mostrar_auditoria_movs_aeat():
             try:
                 supabase = get_supabase()
                 res_movs = (
-                    supabase.table("MovimientosDividendos").select("*").eq("ejercicio_fiscal", int(ejercicio_auditar)).execute()
+                    supabase.table(Tablas.DIVIDENDOS)
+                    .select("*")
+                    .eq("ejercicio_fiscal", int(ejercicio_auditar))
+                    .execute()
                 )
                 res_aeat = (
-                    supabase.table("informefiscalaeat").select("*").eq("ejercicio_fiscal", int(ejercicio_auditar)).execute()
+                    supabase.table(Tablas.INFORME_AEAT)
+                    .select("*")
+                    .eq("ejercicio_fiscal", int(ejercicio_auditar))
+                    .execute()
                 )
 
                 if not res_movs.data and not res_aeat.data:
@@ -397,7 +418,9 @@ def mostrar_auditoria_movs_aeat():
                         else:
                             tot_bruto_consolidado += row["Bruto_Movs"]
 
-                        if str(row.get("Pais", "")).strip().upper() not in ["ESPAÑA", "ES", ""] and float(row.get("Ret_Ori_Movs", 0.0)) > 0:
+                        if str(row.get("Pais", "")).strip().upper() not in ["ESPAÑA", "ES", ""] and float(
+                            row.get("Ret_Ori_Movs", 0.0)
+                        ) > 0:
                             tot_div_brutos_extranjeros += row.get("Bruto_Movs", 0.0)
 
                     tot_bruto_añadir_aeat = df_cruce[df_cruce["Estado"] == "❌ Falta en AEAT"]["Bruto_Movs"].sum()
@@ -407,7 +430,12 @@ def mostrar_auditoria_movs_aeat():
                     col1.metric("Bruto Total (Movs)", formatear_moneda(tot_bruto_movs))
                     col2.metric("Bruto Total (AEAT)", formatear_moneda(tot_bruto_aeat))
                     color_delta = "normal" if abs(dif_global_bruto) <= 1 else ("inverse" if dif_global_bruto < 0 else "off")
-                    col3.metric("Descuadre Global Bruto", f"{dif_global_bruto:,.2f} €", delta=round(dif_global_bruto, 2), delta_color=color_delta)
+                    col3.metric(
+                        "Descuadre Global Bruto",
+                        f"{dif_global_bruto:,.2f} €",
+                        delta=round(dif_global_bruto, 2),
+                        delta_color=color_delta,
+                    )
                     col4.metric(
                         "Dividendos brutos extranjeros",
                         formatear_moneda(tot_div_brutos_extranjeros),
@@ -434,13 +462,33 @@ def mostrar_auditoria_movs_aeat():
 
                     st.markdown("### 🔍 Detalle Dividendo a Dividendo")
                     cols_visual = [
-                        "Estado", "Empresa", "Pais", "Concepto", "ISIN", "Bruto_Movs", "Neto_Movs",
-                        "Bruto_AEAT", "Dif_Bruto", "Ret_Movs", "Ret_AEAT", "Dif_Ret", "Ret_Recup_Movs",
+                        "Estado",
+                        "Empresa",
+                        "Pais",
+                        "Concepto",
+                        "ISIN",
+                        "Bruto_Movs",
+                        "Neto_Movs",
+                        "Bruto_AEAT",
+                        "Dif_Bruto",
+                        "Ret_Movs",
+                        "Ret_AEAT",
+                        "Dif_Ret",
+                        "Ret_Recup_Movs",
                     ]
                     df_visual = df_cruce[cols_visual].copy()
                     fila_totales = {col: "" for col in df_visual.columns}
                     fila_totales["Estado"] = "TOTALES"
-                    for col in ["Bruto_Movs", "Neto_Movs", "Bruto_AEAT", "Dif_Bruto", "Ret_Movs", "Ret_AEAT", "Dif_Ret", "Ret_Recup_Movs"]:
+                    for col in [
+                        "Bruto_Movs",
+                        "Neto_Movs",
+                        "Bruto_AEAT",
+                        "Dif_Bruto",
+                        "Ret_Movs",
+                        "Ret_AEAT",
+                        "Dif_Ret",
+                        "Ret_Recup_Movs",
+                    ]:
                         if col in df_visual.columns:
                             fila_totales[col] = df_visual[col].sum()
                     df_visual = pd.concat([df_visual, pd.DataFrame([fila_totales])], ignore_index=True)
@@ -494,13 +542,13 @@ def mostrar_auditoria_interna():
             try:
                 supabase = get_supabase()
                 res_inf = (
-                    supabase.table("informefiscaling")
+                    supabase.table(Tablas.INFORME_ING)
                     .select("id, isin, empresa, importe_bruto, retencion_destino, retencion_origen, concepto")
                     .eq("ejercicio_fiscal", int(ejercicio_auditar))
                     .execute()
                 )
                 res_movs = (
-                    supabase.table("MovimientosDividendos")
+                    supabase.table(Tablas.DIVIDENDOS)
                     .select("id, isin, empresa, bruto_ing, ret_origen_ing, ret_destino_ing, fecha")
                     .eq("ejercicio_fiscal", int(ejercicio_auditar))
                     .execute()
@@ -629,19 +677,34 @@ def mostrar_auditoria_interna():
                     c1, c2, c3 = st.columns(3)
                     c1.metric("Bruto (Informe Fiscal)", formatear_moneda(tot_bruto_inf))
                     c2.metric("Bruto (Movimientos)", formatear_moneda(tot_bruto_mov))
-                    c3.metric("Descuadre Bruto", f"{dif_global_bruto:,.2f} €", delta=round(dif_global_bruto, 2), delta_color="normal" if abs(dif_global_bruto) <= 1 else "inverse")
+                    c3.metric(
+                        "Descuadre Bruto",
+                        f"{dif_global_bruto:,.2f} €",
+                        delta=round(dif_global_bruto, 2),
+                        delta_color="normal" if abs(dif_global_bruto) <= 1 else "inverse",
+                    )
 
                     st.markdown("##### 🇪🇸 Retención en Destino (España)")
                     c4, c5, c6 = st.columns(3)
                     c4.metric("Ret. Destino (Informe Fiscal)", formatear_moneda(tot_ret_des_inf))
                     c5.metric("Ret. Destino (Movimientos)", formatear_moneda(tot_ret_des_mov))
-                    c6.metric("Descuadre Ret. Destino", f"{dif_global_ret_des:,.2f} €", delta=round(dif_global_ret_des, 2), delta_color="normal" if abs(dif_global_ret_des) <= 1 else "inverse")
+                    c6.metric(
+                        "Descuadre Ret. Destino",
+                        f"{dif_global_ret_des:,.2f} €",
+                        delta=round(dif_global_ret_des, 2),
+                        delta_color="normal" if abs(dif_global_ret_des) <= 1 else "inverse",
+                    )
 
                     st.markdown("##### 🌍 Retención en Origen (Extranjero)")
                     c7, c8, c9 = st.columns(3)
                     c7.metric("Ret. Origen (Informe Fiscal)", formatear_moneda(tot_ret_ori_inf))
                     c8.metric("Ret. Origen (Movimientos)", formatear_moneda(tot_ret_ori_mov))
-                    c9.metric("Descuadre Ret. Origen", f"{dif_global_ret_ori:,.2f} €", delta=round(dif_global_ret_ori, 2), delta_color="normal" if abs(dif_global_ret_ori) <= 1 else "inverse")
+                    c9.metric(
+                        "Descuadre Ret. Origen",
+                        f"{dif_global_ret_ori:,.2f} €",
+                        delta=round(dif_global_ret_ori, 2),
+                        delta_color="normal" if abs(dif_global_ret_ori) <= 1 else "inverse",
+                    )
 
                     st.markdown("### 🔍 Detalle Dividendo a Dividendo")
                     df_mostrar = df_cruce.style.format(
@@ -756,9 +819,12 @@ def mostrar_auditoria_hacienda_ing():
             df_cruce["Dif. Retención"] = (df_cruce["Ret_Dest_Num"] - df_cruce["Retención AEAT"]).round(2)
 
             def determinar_estado(row):
-                if row["Empresa(s) en ING"] == "❌ No consta en tu ING": return "🔴 Añadido por Hacienda"
-                if row["Emisor(es) en Hacienda"] == "❌ Falta en tu Borrador": return "🔴 Te falta declararlo"
-                if abs(row["Dif. Retención"]) > 0.05: return "🟡 Falla la Retención"
+                if row["Empresa(s) en ING"] == "❌ No consta en tu ING":
+                    return "🔴 Añadido por Hacienda"
+                if row["Emisor(es) en Hacienda"] == "❌ Falta en tu Borrador":
+                    return "🔴 Te falta declararlo"
+                if abs(row["Dif. Retención"]) > 0.05:
+                    return "🟡 Falla la Retención"
                 return "🟢 Cuadra Perfecto"
 
             df_cruce["Estado"] = df_cruce.apply(determinar_estado, axis=1)
@@ -770,8 +836,13 @@ def mostrar_auditoria_hacienda_ing():
             df_cruce = df_cruce.sort_values(by="Estado", ascending=False)
             df_final = df_cruce[
                 [
-                    "Importe Bruto (€)", "Empresa(s) en ING", "Emisor(es) en Hacienda",
-                    "Ret. ING (€)", "Ret. AEAT (€)", "Diferencia Ret. (€)", "Estado",
+                    "Importe Bruto (€)",
+                    "Empresa(s) en ING",
+                    "Emisor(es) en Hacienda",
+                    "Ret. ING (€)",
+                    "Ret. AEAT (€)",
+                    "Diferencia Ret. (€)",
+                    "Estado",
                 ]
             ]
 
@@ -809,7 +880,7 @@ def mostrar_auditoria_hacienda_ing():
                         try:
                             supabase = get_supabase()
                             res_db = (
-                                supabase.table("MovimientosDividendos")
+                                supabase.table(Tablas.DIVIDENDOS)
                                 .select("ejercicio_fiscal, bruto_ing")
                                 .eq("ejercicio_fiscal", ejercicio_fiscal)
                                 .execute()
@@ -852,7 +923,7 @@ def mostrar_auditoria_hacienda_ing():
                                     )
 
                             if registros_a_subir:
-                                supabase.table("MovimientosDividendos").insert(registros_a_subir).execute()
+                                supabase.table(Tablas.DIVIDENDOS).insert(registros_a_subir).execute()
                                 st.success(
                                     f"✅ ¡Se han guardado {len(registros_a_subir)} dividendos auditados de {ejercicio_fiscal}!"
                                 )
@@ -915,7 +986,13 @@ def mostrar_calculadora_plusvalias():
                         fecha = fechas[0] if fechas else "Desconocida"
 
                         operaciones.append(
-                            {"Tipo": tipo_op, "ISIN": isin, "Fecha": fecha, "Títulos": titulos, "Importe Total": importe_total}
+                            {
+                                "Tipo": tipo_op,
+                                "ISIN": isin,
+                                "Fecha": fecha,
+                                "Títulos": titulos,
+                                "Importe Total": importe_total,
+                            }
                         )
                 except Exception as e:
                     st.error(f"Error procesando {archivo.name}: {e}")
@@ -942,9 +1019,13 @@ def mostrar_calculadora_plusvalias():
                     )
                 with col3:
                     if plusvalia > 0:
-                        st.success(f"**📈 GANANCIA (Plusvalía)**\n\nA declarar en Hacienda:\n\n## + {formatear_moneda(plusvalia)}")
+                        st.success(
+                            f"**📈 GANANCIA (Plusvalía)**\n\nA declarar en Hacienda:\n\n## + {formatear_moneda(plusvalia)}"
+                        )
                     else:
-                        st.error(f"**📉 PÉRDIDA (Minusvalía)**\n\nA compensar en Hacienda:\n\n## {formatear_moneda(plusvalia)}")
+                        st.error(
+                            f"**📉 PÉRDIDA (Minusvalía)**\n\nA compensar en Hacienda:\n\n## {formatear_moneda(plusvalia)}"
+                        )
 
                 st.markdown("---")
                 st.markdown(
@@ -955,84 +1036,69 @@ def mostrar_calculadora_plusvalias():
 
 
 # ==========================================
-# 💸 ASISTENTE DE RENTA WEB
+# 💸 ASISTENTE DE RENTA WEB (DESDE DB)
 # ==========================================
 def mostrar_asistente_renta():
     st.markdown("## Asistente Fiscal: Casillas de la Renta")
     st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Calcula los importes exactos de las casillas 029 y 588 directamente desde tu tabla <code>MovimientosDividendos</code> en Supabase.</p>",
+        "<p style='color: #8FA3C2; margin-top:-10px;'>Calcula los importes de las casillas 029 y 588 directamente desde tu tabla de dividendos en Supabase.</p>",
         unsafe_allow_html=True,
+    )
+
+    anio_fiscal_defecto = datetime.now().year - 1
+    ejercicio_fiscal = st.number_input(
+        "📅 Ejercicio fiscal",
+        min_value=2020,
+        max_value=2050,
+        value=anio_fiscal_defecto,
+        key="renta_ejercicio_fiscal",
     )
 
     try:
         supabase = get_supabase()
-        res_anios = supabase.table(Tablas.DIVIDENDOS).select("ejercicio_fiscal").execute()
-        anios_disp = sorted(
-            {int(r["ejercicio_fiscal"]) for r in (res_anios.data or []) if r.get("ejercicio_fiscal")},
-            reverse=True,
+        res = (
+            supabase.table(Tablas.DIVIDENDOS)
+            .select("fecha, empresa, isin, pais, concepto, bruto_ing, ret_origen_ing, ret_destino_ing, Recupera_ret_origen")
+            .eq("ejercicio_fiscal", int(ejercicio_fiscal))
+            .execute()
         )
+        filas = res.data or []
     except Exception as e:
         st.error(f"❌ Error al conectar con Supabase: {e}")
         return
 
-    anio_defecto = datetime.now().year - 1
-    if not anios_disp:
-        st.info(f"Todavía no hay datos en `{Tablas.DIVIDENDOS}`. Sube tus dividendos primero.")
+    if not filas:
+        st.info(f"ℹ️ No hay dividendos registrados en `{Tablas.DIVIDENDOS}` para el ejercicio {ejercicio_fiscal}.")
         return
 
-    idx_defecto = anios_disp.index(anio_defecto) if anio_defecto in anios_disp else 0
-    ejercicio_sel = st.selectbox(
-        "📅 Selecciona el Año Fiscal a declarar:",
-        options=anios_disp,
-        index=idx_defecto,
-        key="renta_anio_fiscal_db",
-    )
+    df_fiscal = pd.DataFrame(filas)
+    for col in ["bruto_ing", "ret_origen_ing", "ret_destino_ing"]:
+        df_fiscal[col] = pd.to_numeric(df_fiscal.get(col, 0.0), errors="coerce").fillna(0.0)
 
-    try:
-        with st.spinner(f"Cargando dividendos de {ejercicio_sel} desde `{Tablas.DIVIDENDOS}`..."):
-            res_movs = (
-                supabase.table(Tablas.DIVIDENDOS)
-                .select(
-                    "fecha, empresa, isin, pais, concepto, bruto_ing, ret_origen_ing, ret_destino_ing, neto_ing, Recupera_ret_origen"
-                )
-                .eq("ejercicio_fiscal", int(ejercicio_sel))
-                .order("fecha", desc=False)
-                .execute()
-            )
-    except Exception as e:
-        st.error(f"❌ Error al leer los dividendos de {ejercicio_sel}: {e}")
-        return
+    tiene_col_recup = "Recupera_ret_origen" in df_fiscal.columns
+    if tiene_col_recup:
+        df_fiscal["Recupera_ret_origen"] = pd.to_numeric(df_fiscal["Recupera_ret_origen"], errors="coerce")
 
-    if not res_movs.data:
-        st.warning(f"ℹ️ No hay dividendos registrados en `{Tablas.DIVIDENDOS}` para el año {ejercicio_sel}.")
-        return
+    pais_norm = df_fiscal.get("pais", pd.Series([""] * len(df_fiscal))).fillna("").astype(str).str.strip().str.upper()
+    es_extranjero = (df_fiscal["ret_origen_ing"] > 0) | (~pais_norm.isin(["", "ESPAÑA", "ES"]))
 
-    df_fiscal = pd.DataFrame(res_movs.data)
-    df_fiscal["Bruto"] = pd.to_numeric(df_fiscal.get("bruto_ing"), errors="coerce").fillna(0.0)
-    df_fiscal["Ret_Origen"] = pd.to_numeric(df_fiscal.get("ret_origen_ing"), errors="coerce").fillna(0.0)
-    df_fiscal["Ret_Destino"] = pd.to_numeric(df_fiscal.get("ret_destino_ing"), errors="coerce").fillna(0.0)
-    df_fiscal["Neto"] = pd.to_numeric(df_fiscal.get("neto_ing"), errors="coerce").fillna(0.0)
-    df_fiscal["Recupera_DB"] = pd.to_numeric(df_fiscal.get("Recupera_ret_origen"), errors="coerce").fillna(0.0)
-    df_fiscal["Es_Extranjero"] = df_fiscal["Ret_Origen"] > 0
+    def _deduccion_fila(row, idx):
+        ret_ori = float(row["ret_origen_ing"])
+        bruto = float(row["bruto_ing"])
+        if not es_extranjero.iloc[idx] or ret_ori <= 0:
+            return 0.0
+        if tiene_col_recup and pd.notna(row.get("Recupera_ret_origen")):
+            return max(0.0, float(row["Recupera_ret_origen"]))
+        return min(ret_ori, bruto * 0.15)
 
-    total_bruto = float(df_fiscal["Bruto"].sum())
-    total_ret_espana = float(df_fiscal["Ret_Destino"].sum())
-    total_ret_origen = float(df_fiscal["Ret_Origen"].sum())
+    df_fiscal["Deduccion_588"] = [_deduccion_fila(row, i) for i, (_, row) in enumerate(df_fiscal.iterrows())]
 
-    df_ext = df_fiscal[df_fiscal["Es_Extranjero"]].copy()
-    df_ext["Max_Deduccion"] = df_ext["Bruto"] * 0.15
-    df_ext["Deduccion_Calculada"] = df_ext[["Ret_Origen", "Max_Deduccion"]].min(axis=1)
-    # Si ya está calculado Recupera_ret_origen en la tabla (> 0), lo respetamos; si no, aplicamos el tope del 15%
-    df_ext["Deduccion_Real"] = df_ext.apply(
-        lambda r: r["Recupera_DB"] if r["Recupera_DB"] > 0 else r["Deduccion_Calculada"],
-        axis=1,
-    )
+    total_bruto = float(df_fiscal["bruto_ing"].sum())
+    total_ret_espana = float(df_fiscal["ret_destino_ing"].sum())
+    total_deduccion_588 = float(df_fiscal["Deduccion_588"].sum())
+    total_bruto_extranjero = float(df_fiscal.loc[es_extranjero, "bruto_ing"].sum())
 
-    total_deduccion_588 = float(df_ext["Deduccion_Real"].sum()) if not df_ext.empty else 0.0
-    total_bruto_extranjero = float(df_ext["Bruto"].sum()) if not df_ext.empty else 0.0
-
-    st.success(f"¡Análisis fiscal de {ejercicio_sel} completado! ({len(df_fiscal)} movimientos analizados)")
-
+    st.success(f"¡Cálculo completado con {len(df_fiscal)} dividendos del ejercicio {ejercicio_fiscal}!")
     col_f1, col_f2 = st.columns(2)
     with col_f1:
         with st.container(border=True):
@@ -1046,12 +1112,13 @@ def mostrar_asistente_renta():
             st.subheader("🌍 Casilla 588")
             st.caption("Deducción por doble imposición internacional")
             st.metric("Importe para deducir", f"{formato_numero_tabla(total_deduccion_588)} €")
-            st.caption(
-                f"Calculado sobre un bruto extranjero de {formato_numero_tabla(total_bruto_extranjero)} € "
-                f"(retención origen total: {formato_numero_tabla(total_ret_origen)} €)"
-            )
+            st.caption(f"Calculado sobre un bruto extranjero de {formato_numero_tabla(total_bruto_extranjero)} €")
 
     st.markdown("---")
+    with st.expander("📋 Ver desglose de dividendos incluidos"):
+        cols_ver = [c for c in ["fecha", "empresa", "isin", "pais", "bruto_ing", "ret_origen_ing", "ret_destino_ing", "Deduccion_588"] if c in df_fiscal.columns]
+        st.dataframe(df_fiscal[cols_ver], use_container_width=True, hide_index=True)
+
     with st.expander("💡 ¿Cómo rellenar esto en Renta Web?"):
         st.markdown(
             f"""
@@ -1060,34 +1127,3 @@ def mostrar_asistente_renta():
             3. **En la Casilla 588:** Busca 'Doble Imposición Internacional'. En 'Rentas incluidas en la base del ahorro' pon el bruto extranjero ({formatear_moneda(total_bruto_extranjero)}) y en 'Impuesto pagado en el extranjero' pon **{formato_numero_tabla(total_deduccion_588)} €**.
             """
         )
-
-    with st.expander(f"📋 Ver desglose de dividendos usados ({ejercicio_sel})"):
-        cols_ver = [
-            c
-            for c in [
-                "fecha",
-                "empresa",
-                "isin",
-                "pais",
-                "concepto",
-                "Bruto",
-                "Ret_Origen",
-                "Ret_Destino",
-                "Neto",
-                "Recupera_DB",
-            ]
-            if c in df_fiscal.columns
-        ]
-        st.dataframe(
-            df_fiscal[cols_ver].style.format(
-                {
-                    "Bruto": "{:,.2f} €",
-                    "Ret_Origen": "{:,.2f} €",
-                    "Ret_Destino": "{:,.2f} €",
-                    "Neto": "{:,.2f} €",
-                    "Recupera_DB": "{:,.2f} €",
-                }
-            ),
-            use_container_width=True,
-            hide_index=True,
-        )5
