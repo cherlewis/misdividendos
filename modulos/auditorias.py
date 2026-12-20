@@ -1060,6 +1060,7 @@ def mostrar_asistente_renta():
             supabase.table(Tablas.DIVIDENDOS)
             .select("fecha, empresa, isin, pais, concepto, bruto_ing, ret_origen_ing, ret_destino_ing, Recupera_ret_origen")
             .eq("ejercicio_fiscal", int(ejercicio_fiscal))
+            .order("fecha", desc=False)
             .execute()
         )
         filas = res.data or []
@@ -1091,6 +1092,7 @@ def mostrar_asistente_renta():
             return max(0.0, float(row["Recupera_ret_origen"]))
         return min(ret_ori, bruto * 0.15)
 
+    df_fiscal["Es_Extranjero"] = es_extranjero.map({True: "Sí", False: "No"})
     df_fiscal["Deduccion_588"] = [_deduccion_fila(row, i) for i, (_, row) in enumerate(df_fiscal.iterrows())]
 
     total_bruto = float(df_fiscal["bruto_ing"].sum())
@@ -1115,9 +1117,73 @@ def mostrar_asistente_renta():
             st.caption(f"Calculado sobre un bruto extranjero de {formato_numero_tabla(total_bruto_extranjero)} €")
 
     st.markdown("---")
-    with st.expander("📋 Ver desglose de dividendos incluidos"):
-        cols_ver = [c for c in ["fecha", "empresa", "isin", "pais", "bruto_ing", "ret_origen_ing", "ret_destino_ing", "Deduccion_588"] if c in df_fiscal.columns]
-        st.dataframe(df_fiscal[cols_ver], use_container_width=True, hide_index=True)
+    st.subheader(f"📋 Tabla de datos base (Ejercicio {ejercicio_fiscal})")
+
+    filtro_ambito = st.radio(
+        "Filtrar vista:",
+        ["Todos", "Solo Extranjero (Casilla 588)", "Solo España"],
+        horizontal=True,
+        key="renta_filtro_ambito",
+    )
+
+    df_vista = df_fiscal.copy()
+    if filtro_ambito.startswith("Solo Extranjero"):
+        df_vista = df_vista[df_vista["Es_Extranjero"] == "Sí"].copy()
+    elif filtro_ambito == "Solo España":
+        df_vista = df_vista[df_vista["Es_Extranjero"] == "No"].copy()
+
+    cols_vista = [
+        c
+        for c in [
+            "fecha",
+            "empresa",
+            "isin",
+            "pais",
+            "Es_Extranjero",
+            "bruto_ing",
+            "ret_origen_ing",
+            "ret_destino_ing",
+            "Deduccion_588",
+        ]
+        if c in df_vista.columns
+    ]
+    df_vista = df_vista[cols_vista].rename(
+        columns={
+            "fecha": "Fecha",
+            "empresa": "Empresa",
+            "isin": "ISIN",
+            "pais": "País",
+            "Es_Extranjero": "Extranjero",
+            "bruto_ing": "Bruto (€)",
+            "ret_origen_ing": "Ret. Origen (€)",
+            "ret_destino_ing": "Ret. España (€)",
+            "Deduccion_588": "Deducción 588 (€)",
+        }
+    )
+
+    cols_num = ["Bruto (€)", "Ret. Origen (€)", "Ret. España (€)", "Deducción 588 (€)"]
+    fila_total = {c: "" for c in df_vista.columns}
+    fila_total["Fecha"] = "TOTALES"
+    for c in cols_num:
+        if c in df_vista.columns:
+            fila_total[c] = round(float(df_vista[c].sum()), 2)
+
+    df_vista_final = pd.concat([df_vista, pd.DataFrame([fila_total])], ignore_index=True)
+
+    st.dataframe(
+        df_vista_final.style.format({c: "{:,.2f} €" for c in cols_num if c in df_vista_final.columns}),
+        use_container_width=True,
+        hide_index=True,
+        height=460,
+    )
+
+    csv_renta = df_vista_final.to_csv(index=False, sep=";").encode("utf-8-sig")
+    st.download_button(
+        label="⬇️ Descargar datos fiscales (CSV)",
+        data=csv_renta,
+        file_name=f"Asistente_Renta_{ejercicio_fiscal}.csv",
+        mime="text/csv",
+    )
 
     with st.expander("💡 ¿Cómo rellenar esto en Renta Web?"):
         st.markdown(
