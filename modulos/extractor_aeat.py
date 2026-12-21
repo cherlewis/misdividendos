@@ -117,7 +117,7 @@ def _parsear_fuente_aeat(archivo, mapa_emisor_isin: dict, ejercicio_defecto: int
 
 
 def mostrar_extractor_aeat():
-    """Interfaz del nuevo extractor para datos fiscales de Hacienda (AEAT)."""
+    """Interfaz del extractor para datos fiscales de Hacienda (AEAT)."""
     st.markdown("## Extractor Informe Fiscal AEAT (Hacienda)")
     st.markdown(
         "<p style='color: #8FA3C2; margin-top:-10px;'>Importa datos fiscales de Hacienda (PDF, CSV o XLSX), completa ISINs desde tu catálogo y súbelos a <code>informefiscalaeat</code>.</p>",
@@ -195,7 +195,10 @@ def mostrar_extractor_aeat():
 
     c1, c2, c3 = st.columns(3)
     c1.metric("Filas seleccionadas", len(df_guardar))
-    c2.metric("Importe íntegro total", formatear_moneda(pd.to_numeric(df_guardar["importe_integro"], errors="coerce").sum()))
+    c2.metric(
+        "Importe íntegro total",
+        formatear_moneda(pd.to_numeric(df_guardar["importe_integro"], errors="coerce").sum()),
+    )
     c3.metric("Retenciones totales", formatear_moneda(pd.to_numeric(df_guardar["retenciones"], errors="coerce").sum()))
 
     if st.button("☁️ Guardar en Supabase (informefiscalaeat)", type="primary", use_container_width=True):
@@ -244,6 +247,9 @@ def mostrar_extractor_aeat():
                 if payload:
                     supabase.table(Tablas.INFORME_AEAT).insert(payload).execute()
                     st.success(f"✅ Guardados {len(payload)} registros (omitidos {omitidos} duplicados).")
+                    st.session_state.pop("aeat_ext_firma", None)
+                    st.session_state.pop("aeat_ext_filas", None)
+                    st.session_state.pop("aeat_ext_errores", None)
                     time.sleep(1.2)
                     st.rerun()
                 else:
