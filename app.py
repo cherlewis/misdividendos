@@ -66,10 +66,10 @@ paginas = {
             url_path="movimientos-manuales",
         ),
     ],
-    "Extractores PDF / Excel": [
+    "Extractores PDF": [
         st.Page(
             mostrar_dividendos_excel,
-            title="Dividendos a Excel",
+            title="Dividendos",
             icon=":material/payments:",
             url_path="dividendos",
         ),
