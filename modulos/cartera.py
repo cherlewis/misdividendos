@@ -291,6 +291,20 @@ def mostrar_cartera():
                     theme=None,
                 )
 
+                df_top10 = df_pos.sort_values(col_metrica, ascending=False).head(10)
+                val_top10 = float(df_top10[col_metrica].sum())
+                pct_top10 = (val_top10 / tot_top15 * 100.0) if tot_top15 > 0 else 0.0
+                pct_resto = max(0.0, 100.0 - pct_top10)
+
+                ct1, ct2, ct3 = st.columns(3)
+                ct1.metric(
+                    "Concentración Top 10",
+                    f"{pct_top10:.2f}%".replace(".", ","),
+                    help="Porcentaje acumulado que representan las 10 mayores posiciones sobre el total de la cartera.",
+                )
+                ct2.metric(f"Importe Top 10 ({etiqueta_modo})", formatear_moneda(val_top10))
+                ct3.metric("Resto de la cartera", f"{pct_resto:.2f}%".replace(".", ","))
+
             col_g1, col_g2 = st.columns(2)
 
             with col_g1:
@@ -497,30 +511,40 @@ def mostrar_cartera():
             tot_plus_v = float(df_ventas["Plusvalía Realizada (€)"].sum())
 
             v1, v2, v3 = st.columns(3)
-            v1.metric("Coste Adquisición (FIFO)", formatear_moneda(tot_coste_v))
-            v2.metric("Valor Transmisión Total", formatear_moneda(tot_trans_v))
+            v1.metric("Coste Adq. FIFO (Cas. 0331)", formatear_moneda(tot_coste_v))
+            v2.metric("Valor Transmisión (Cas. 0328)", formatear_moneda(tot_trans_v))
             v3.metric(
-                "Resultado Realizado Neto",
+                "Plusvalía Realizada (Cas. 0332/0336/0339)",
                 formatear_moneda(tot_plus_v),
                 delta=f"{(tot_plus_v / tot_coste_v * 100.0):+.2f}%" if tot_coste_v > 0 else "0,00%",
             )
 
             st.markdown("<br>", unsafe_allow_html=True)
+            df_ventas_ver = df_ventas.rename(
+                columns={
+                    "Coste Adq. FIFO (€)": "Coste Adq. FIFO · Cas. 0331 (€)",
+                    "Valor Transmisión (€)": "Valor Transmisión · Cas. 0328 (€)",
+                    "Plusvalía Realizada (€)": "Plusvalía Realizada · Cas. 0332/36/39 (€)",
+                }
+            )
             st.dataframe(
-                df_ventas.style.format(
+                df_ventas_ver.style.format(
                     {
                         "Títulos Vendidos": "{:,.2f}",
-                        "Coste Adq. FIFO (€)": "{:,.2f} €",
-                        "Valor Transmisión (€)": "{:,.2f} €",
-                        "Plusvalía Realizada (€)": "{:+,.2f} €",
+                        "Coste Adq. FIFO · Cas. 0331 (€)": "{:,.2f} €",
+                        "Valor Transmisión · Cas. 0328 (€)": "{:,.2f} €",
+                        "Plusvalía Realizada · Cas. 0332/36/39 (€)": "{:+,.2f} €",
                         "Rentabilidad (%)": "{:+.2f}%",
                     }
-                ).map(_color_positivo_negativo, subset=["Plusvalía Realizada (€)", "Rentabilidad (%)"]),
+                ).map(
+                    _color_positivo_negativo,
+                    subset=["Plusvalía Realizada · Cas. 0332/36/39 (€)", "Rentabilidad (%)"],
+                ),
                 use_container_width=True,
                 hide_index=True,
             )
 
-            csv_v = df_ventas.to_csv(index=False, sep=";").encode("utf-8-sig")
+            csv_v = df_ventas_ver.to_csv(index=False, sep=";").encode("utf-8-sig")
             st.download_button(
                 label="⬇️ Descargar Ventas FIFO (CSV)",
                 data=csv_v,
