@@ -75,9 +75,11 @@ def _modo_redondeo_spinoff(op: dict) -> str:
 
     isin_dst = str(op.get(OC.ISIN_DESTINO) or "").strip().upper()
     empresa = str(op.get(OC.EMPRESA) or "").strip().upper()
-    # Solo aplicamos truncado por defecto al spin-off de NLOP si no se especifica nada en Notas
-    if isin_dst == "US64110Y1082" or "NLOP" in notas or "NLOP" in empresa:
-        return "floor"
+    # NLOP (W.P. Carey) y Solventum (3M): redondeo al alza para cuadrar títulos recibidos
+    if isin_dst in ("US64110Y1082", "US83444M1018") or any(
+        k in notas or k in empresa for k in ("NLOP", "SOLVENTUM")
+    ):
+        return "ceil"
     return "none"
 
 
