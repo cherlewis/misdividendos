@@ -170,13 +170,11 @@ def _parsear_informe(archivo, catalogo: dict, ejercicio_defecto: int):
 
 
 def _firma(r) -> tuple:
+    """Se compara por importes: el nombre y el ISIN pueden variar entre cargas."""
     return (
         int(r["ejercicio_fiscal"]),
-        str(r.get("isin") or "").upper(),
-        str(r.get("empresa") or "").upper(),
-        str(r.get("concepto") or "").upper(),
-        round(float(r.get("importe_bruto") or 0), 2),
-        round(float(r.get("retencion_destino") or 0), 2),
+        str(r.get("concepto") or "").upper() == "STOCK DIVIDEND",
+        *(round(float(r.get(c) or 0), 2) for c in ("importe_bruto", "retencion_origen", "retencion_destino")),
     )
 
 
@@ -186,7 +184,7 @@ def _guardar(supabase, df: pd.DataFrame):
     for ej in sorted({int(x) for x in df["ejercicio_fiscal"]}):
         res = (
             supabase.table(Tablas.INFORME_ING)
-            .select("ejercicio_fiscal, isin, empresa, concepto, importe_bruto, retencion_destino")
+            .select("ejercicio_fiscal, concepto, importe_bruto, retencion_origen, retencion_destino")
             .eq("ejercicio_fiscal", ej)
             .execute()
         )
