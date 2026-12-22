@@ -1979,7 +1979,7 @@ def mostrar_gestor_derechos():
 ### ✍️ GESTOR MANUAL DE MOVIMIENTOS
 ### ==========================================
 def mostrar_gestor_manual():
-    st.markdown("## Gestor Manual de Movimientos")
+    st.markdown("## Gestor Manual de Dividendos")
     st.markdown(
         "<p style='color: #8FA3C2; margin-top:-10px;'>Gestiona tus dividendos manualmente. Selecciona un año para filtrar la vista y los totales.</p>",
         unsafe_allow_html=True,
