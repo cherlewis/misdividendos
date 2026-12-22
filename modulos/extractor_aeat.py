@@ -18,6 +18,8 @@ def _texto(v) -> str:
 
 def _nombre_por_isin(isin: str, mapa_emisor_isin: dict) -> str:
     """Busca el nombre en el catálogo; los derechos ES06 se asocian a su matriz."""
+    # En Empresas puede haber NombreHacienda del tipo "CODIGO: <ISIN>": no sirve como nombre
+    mapa_emisor_isin = {n: c for n, c in mapa_emisor_isin.items() if not n.startswith("CODIGO:")}
     for nombre, cod in mapa_emisor_isin.items():
         if cod == isin:
             return nombre
