@@ -384,23 +384,128 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
     df_movs["_prioridad"] = df_movs["_categoria"].map(prioridad_cat).fillna(1)
     df_movs = df_movs.sort_values(by=["_fecha_dt", "_prioridad", "_id_ord"], ascending=[True, True, True])
 
-    # 3. Motor FIFO por ISIN
+    # 3. Motor FIFO + OperacionesCorporativas en una única línea temporal cronológica
     lotes_por_isin = {}
     ventas_realizadas = []
     EPS = 1e-5
 
+    def _aplicar_op_corp(op: dict):
+        """Aplica una operación corporativa (SPINOFF, SPLIT, CONTRASPLIT, CANJE) sobre los lotes abiertos hasta su fecha."""
+        fecha_ef = str(op.get(OC.FECHA_EFECTIVA) or "").strip()
+        tipo_op_c = str(op.get(OC.TIPO) or "CANJE").strip().upper()
+        isin_ori = str(op.get(OC.ISIN_ORIGEN) or "").strip().upper()
+        isin_dst = str(op.get(OC.ISIN_DESTINO) or isin_ori).strip().upper()
+        try:
+            r_nuevo = float(op.get(OC.RATIO_NUEVO) or 1.0)
+            r_ant = float(op.get(OC.RATIO_ANTIGUO) or 1.0)
+            pct_coste = float(op.get(OC.PCT_COSTE) if op.get(OC.PCT_COSTE) is not None else 100.0)
+        except Exception:
+            return
+
+        if not isin_ori or r_ant <= 0 or r_nuevo <= 0:
+            return
+
+        factor = r_nuevo / r_ant
+        lotes_ori = lotes_por_isin.get(isin_ori, [])
+        if not lotes_ori:
+            return
+
+        nuevos_ori = []
+        nuevos_dst = []
+        for lt in lotes_ori:
+            f_lt = str(lt.get("fecha") or "").strip()
+            if fecha_ef and f_lt >= fecha_ef:
+                nuevos_ori.append(lt)
+                continue
+
+            if tipo_op_c == "SPINOFF":
+                frac_dst = max(0.0, min(1.0, pct_coste / 100.0))
+                frac_ori = 1.0 - frac_dst
+                coste_orig = float(lt.get("coste_total") or 0.0)
+                tit_orig = float(lt.get("titulos") or 0.0)
+
+                lt_ori = dict(lt)
+                lt_ori["coste_total"] = coste_orig * frac_ori
+                nuevos_ori.append(lt_ori)
+
+                nuevos_dst.append(
+                    {
+                        "fecha": lt.get("fecha"),
+                        "titulos": tit_orig * factor,
+                        "coste_total": coste_orig * frac_dst,
+                        "origen": f"{lt.get('origen', '')} [SPINOFF]",
+                    }
+                )
+            else:
+                lt_conv = dict(lt)
+                lt_conv["titulos"] = float(lt.get("titulos") or 0.0) * factor
+                lt_conv["origen"] = f"{lt.get('origen', '')} [{tipo_op_c}]"
+                if isin_dst == isin_ori:
+                    nuevos_ori.append(lt_conv)
+                else:
+                    nuevos_dst.append(lt_conv)
+
+        # En SPINOFF solo ajustamos si se solicita explícitamente en Notas o en el caso de NLOP
+        if tipo_op_c == "SPINOFF" and nuevos_dst:
+            total_dst = sum(lt["titulos"] for lt in nuevos_dst)
+            modo_red = _modo_redondeo_spinoff(op)
+            total_obj = None
+            if modo_red == "ceil":
+                total_obj = math.ceil(total_dst - 1e-9)
+            elif modo_red == "round":
+                total_obj = round(total_dst)
+            elif modo_red == "floor":
+                total_obj = math.floor(total_dst + 1e-9)
+
+            if total_obj is not None and total_dst > 0 and abs(total_obj - total_dst) > 1e-9:
+                factor_ajuste = total_obj / total_dst
+                for lt in nuevos_dst:
+                    lt["titulos"] *= factor_ajuste
+        elif tipo_op_c == "CONTRASPLIT":
+            lotes_cs = nuevos_ori if isin_dst == isin_ori else nuevos_dst
+            if lotes_cs:
+                total_cs = sum(lt["titulos"] for lt in lotes_cs)
+                total_round = round(total_cs)
+                if total_cs > 0 and total_round != total_cs:
+                    factor_ajuste = total_round / total_cs
+                    for lt in lotes_cs:
+                        lt["titulos"] *= factor_ajuste
+
+        lotes_por_isin[isin_ori] = nuevos_ori
+        if nuevos_dst:
+            lotes_por_isin.setdefault(isin_dst, []).extend(nuevos_dst)
+
+    # Preparamos las OperacionesCorporativas ordenadas cronológicamente
+    ops_ord = (
+        sorted(ops_corp_data, key=lambda x: str(x.get(OC.FECHA_EFECTIVA) or ""))
+        if ops_corp_data
+        else []
+    )
+    idx_op = 0
+
     for _, row in df_movs.iterrows():
+        fecha_str = (
+            row["_fecha_dt"].strftime("%Y-%m-%d")
+            if pd.notna(row["_fecha_dt"])
+            else str(row.get(CV.FECHA_EJECUCION) or "")
+        )
+
+        # Antes de procesar el movimiento, aplicamos cualquier operación corporativa
+        # cuya fecha efectiva sea anterior o igual a la fecha de este movimiento.
+        while idx_op < len(ops_ord):
+            f_ef_op = str(ops_ord[idx_op].get(OC.FECHA_EFECTIVA) or "").strip()
+            if f_ef_op and fecha_str and f_ef_op <= fecha_str:
+                _aplicar_op_corp(ops_ord[idx_op])
+                idx_op += 1
+            else:
+                break
+
         isin = row["_isin"]
         if not isin or row["_titulos"] <= EPS:
             continue
 
         cat = row["_categoria"]
         titulos = float(row["_titulos"])
-        fecha_str = (
-            row["_fecha_dt"].strftime("%Y-%m-%d")
-            if pd.notna(row["_fecha_dt"])
-            else str(row.get(CV.FECHA_EJECUCION) or "")
-        )
         imp_total = float(row["_imp_total"])
         tipo_raw = row["_tipo_raw"]
 
@@ -488,95 +593,10 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
                 }
             )
 
-    # 3b. Aplicación automática de OperacionesCorporativas
-    if ops_corp_data:
-        ops_ord = sorted(
-            ops_corp_data,
-            key=lambda x: str(x.get(OC.FECHA_EFECTIVA) or ""),
-        )
-        for op in ops_ord:
-            fecha_ef = str(op.get(OC.FECHA_EFECTIVA) or "").strip()
-            tipo_op_c = str(op.get(OC.TIPO) or "CANJE").strip().upper()
-            isin_ori = str(op.get(OC.ISIN_ORIGEN) or "").strip().upper()
-            isin_dst = str(op.get(OC.ISIN_DESTINO) or isin_ori).strip().upper()
-            try:
-                r_nuevo = float(op.get(OC.RATIO_NUEVO) or 1.0)
-                r_ant = float(op.get(OC.RATIO_ANTIGUO) or 1.0)
-                pct_coste = float(op.get(OC.PCT_COSTE) if op.get(OC.PCT_COSTE) is not None else 100.0)
-            except Exception:
-                continue
-
-            if not isin_ori or r_ant <= 0 or r_nuevo <= 0:
-                continue
-
-            factor = r_nuevo / r_ant
-            lotes_ori = lotes_por_isin.get(isin_ori, [])
-            if not lotes_ori:
-                continue
-
-            nuevos_ori = []
-            nuevos_dst = []
-            for lt in lotes_ori:
-                f_lt = str(lt.get("fecha") or "").strip()
-                if fecha_ef and f_lt >= fecha_ef:
-                    nuevos_ori.append(lt)
-                    continue
-
-                if tipo_op_c == "SPINOFF":
-                    frac_dst = max(0.0, min(1.0, pct_coste / 100.0))
-                    frac_ori = 1.0 - frac_dst
-                    coste_orig = float(lt.get("coste_total") or 0.0)
-                    tit_orig = float(lt.get("titulos") or 0.0)
-
-                    lt_ori = dict(lt)
-                    lt_ori["coste_total"] = coste_orig * frac_ori
-                    nuevos_ori.append(lt_ori)
-
-                    nuevos_dst.append(
-                        {
-                            "fecha": lt.get("fecha"),
-                            "titulos": tit_orig * factor,
-                            "coste_total": coste_orig * frac_dst,
-                            "origen": f"{lt.get('origen', '')} [SPINOFF]",
-                        }
-                    )
-                else:
-                    lt_conv = dict(lt)
-                    lt_conv["titulos"] = float(lt.get("titulos") or 0.0) * factor
-                    lt_conv["origen"] = f"{lt.get('origen', '')} [{tipo_op_c}]"
-                    if isin_dst == isin_ori:
-                        nuevos_ori.append(lt_conv)
-                    else:
-                        nuevos_dst.append(lt_conv)
-            # En SPINOFF solo ajustamos si se solicita explícitamente en Notas o en el caso de NLOP
-            if tipo_op_c == "SPINOFF" and nuevos_dst:
-                total_dst = sum(lt["titulos"] for lt in nuevos_dst)
-                modo_red = _modo_redondeo_spinoff(op)
-                total_obj = None
-                if modo_red == "ceil":
-                    total_obj = math.ceil(total_dst - 1e-9)
-                elif modo_red == "round":
-                    total_obj = round(total_dst)
-                elif modo_red == "floor":
-                    total_obj = math.floor(total_dst + 1e-9)
-
-                if total_obj is not None and total_dst > 0 and abs(total_obj - total_dst) > 1e-9:
-                    factor_ajuste = total_obj / total_dst
-                    for lt in nuevos_dst:
-                        lt["titulos"] *= factor_ajuste
-            elif tipo_op_c == "CONTRASPLIT":
-                lotes_cs = nuevos_ori if isin_dst == isin_ori else nuevos_dst
-                if lotes_cs:
-                    total_cs = sum(lt["titulos"] for lt in lotes_cs)
-                    total_round = round(total_cs)
-                    if total_cs > 0 and total_round != total_cs:
-                        factor_ajuste = total_round / total_cs
-                        for lt in lotes_cs:
-                            lt["titulos"] *= factor_ajuste
-
-            lotes_por_isin[isin_ori] = nuevos_ori
-            if nuevos_dst:
-                lotes_por_isin.setdefault(isin_dst, []).extend(nuevos_dst)
+    # 3b. Aplicamos las OperacionesCorporativas restantes (posteriores al último movimiento)
+    while idx_op < len(ops_ord):
+        _aplicar_op_corp(ops_ord[idx_op])
+        idx_op += 1
 
     # 4. Agregación de dividendos históricos y últimos 12 meses (TTM) por ISIN
     divs_hist_neto = {}
