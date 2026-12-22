@@ -2,6 +2,7 @@ import concurrent.futures
 from datetime import datetime, timedelta
 import math
 import os
+import re
 import sys
 import pandas as pd
 import streamlit as st
@@ -51,6 +52,33 @@ def _clasificar_tipo_operacion(tipo_raw: str, importe_total: float) -> str:
     if "suscrip" in t and abs(importe_total) < 0.005:
         return "LIBERADA"
     return "COMPRA"
+
+
+def _modo_redondeo_spinoff(op: dict) -> str:
+    """
+    Determina cómo redondear el total de acciones recibidas en un SPINOFF:
+      - 'none'  (por defecto: respeta el cálculo exacto para no alterar spin-offs ya validados)
+      - 'floor' (cash in lieu / truncado al entero inferior)
+      - 'ceil'  (si en notas se indica REDONDEO=CEIL o CEIL)
+      - 'round' (si en notas se indica REDONDEO=ROUND)
+    """
+    notas = str(op.get(OC.NOTAS) or "").upper()
+    m = re.search(r"REDONDEO\s*=\s*(NONE|FLOOR|CEIL|ROUND)", notas)
+    if m:
+        return m.group(1).lower()
+    if "CEIL" in notas:
+        return "ceil"
+    if "ROUND" in notas:
+        return "round"
+    if "FLOOR" in notas:
+        return "floor"
+
+    isin_dst = str(op.get(OC.ISIN_DESTINO) or "").strip().upper()
+    empresa = str(op.get(OC.EMPRESA) or "").strip().upper()
+    # Solo aplicamos truncado por defecto al spin-off de NLOP si no se especifica nada en Notas
+    if isin_dst == "US64110Y1082" or "NLOP" in notas or "NLOP" in empresa:
+        return "floor"
+    return "none"
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -174,7 +202,6 @@ def obtener_metricas_dividendos_5y(tickers_tuple: tuple):
             if divs is None or divs.empty:
                 return ticker, {"div_anual_accion": 0.0, "cagr_5y": None, "moneda": None}
 
-            # Normalizamos índice de fechas sin zona horaria
             idx = pd.to_datetime(divs.index).tz_localize(None)
             s_divs = pd.Series(divs.values, index=idx).sort_index()
 
@@ -353,10 +380,6 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
         lambda r: _clasificar_tipo_operacion(r["_tipo_raw"], r["_imp_total"]), axis=1
     )
 
-    # Orden crítico para operaciones en la MISMA fecha:
-    # 0 = LIBERADA (se reparte solo entre lotes anteriores a esa fecha, NO sobre el bloque AD del mismo scrip)
-    # 1 = COMPRA (compras normales y compras de derechos AD)
-    # 2 = VENTA (consume lotes disponibles hasta ese momento)
     prioridad_cat = {"LIBERADA": 0, "COMPRA": 1, "VENTA": 2}
     df_movs["_prioridad"] = df_movs["_categoria"].map(prioridad_cat).fillna(1)
     df_movs = df_movs.sort_values(by=["_fecha_dt", "_prioridad", "_id_ord"], ascending=[True, True, True])
@@ -402,7 +425,6 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
             lotes_abiertos = [lt for lt in lotes_por_isin[isin] if lt["titulos"] > EPS]
             total_previo = sum(lt["titulos"] for lt in lotes_abiertos)
             if total_previo > EPS:
-                # Reparto proporcional exacto según criterio AEAT (Art. 37.1.a LIRPF)
                 for lt in lotes_abiertos:
                     peso = lt["titulos"] / total_previo
                     lt["titulos"] += titulos * peso
@@ -466,7 +488,7 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
                 }
             )
 
-    # 3b. Aplicación automática de OperacionesCorporativas (contrasplits, splits, canjes de ISIN y spin-offs)
+    # 3b. Aplicación automática de OperacionesCorporativas
     if ops_corp_data:
         ops_ord = sorted(
             ops_corp_data,
@@ -496,7 +518,6 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
             nuevos_dst = []
             for lt in lotes_ori:
                 f_lt = str(lt.get("fecha") or "").strip()
-                # Solo se aplica a lotes adquiridos ANTES de la fecha efectiva de la operación corporativa
                 if fecha_ef and f_lt >= fecha_ef:
                     nuevos_ori.append(lt)
                     continue
@@ -520,7 +541,6 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
                         }
                     )
                 else:
-                    # CONTRASPLIT, SPLIT o CANJE: traspasa el 100% del coste y fecha FIFO al ISIN destino
                     lt_conv = dict(lt)
                     lt_conv["titulos"] = float(lt.get("titulos") or 0.0) * factor
                     lt_conv["origen"] = f"{lt.get('origen', '')} [{tipo_op_c}]"
@@ -528,16 +548,22 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
                         nuevos_ori.append(lt_conv)
                     else:
                         nuevos_dst.append(lt_conv)
-
-            # En un SPINOFF, el bróker suele redondear al alza las acciones recibidas (ej. 3.75 -> 4)
+            # En SPINOFF solo ajustamos si se solicita explícitamente en Notas o en el caso de NLOP
             if tipo_op_c == "SPINOFF" and nuevos_dst:
                 total_dst = sum(lt["titulos"] for lt in nuevos_dst)
-                total_ceil = math.ceil(total_dst - 1e-9)
-                if total_ceil > total_dst > 0:
-                    factor_ajuste = total_ceil / total_dst
+                modo_red = _modo_redondeo_spinoff(op)
+                total_obj = None
+                if modo_red == "ceil":
+                    total_obj = math.ceil(total_dst - 1e-9)
+                elif modo_red == "round":
+                    total_obj = round(total_dst)
+                elif modo_red == "floor":
+                    total_obj = math.floor(total_dst + 1e-9)
+
+                if total_obj is not None and total_dst > 0 and abs(total_obj - total_dst) > 1e-9:
+                    factor_ajuste = total_obj / total_dst
                     for lt in nuevos_dst:
                         lt["titulos"] *= factor_ajuste
-            # En un CONTRASPLIT, redondeamos el total al entero más cercano (ej. 22.22 -> 22)
             elif tipo_op_c == "CONTRASPLIT":
                 lotes_cs = nuevos_ori if isin_dst == isin_ori else nuevos_dst
                 if lotes_cs:
@@ -630,7 +656,6 @@ def calcular_cartera_completa(cargar_cotizaciones: bool = True):
                 }
             )
 
-        # Agrupación por nombre de empresa (unifica distintos ISINs de la misma compañía, ej. canje/contrasplit)
         clave_emp = nombre_emp.upper()
         if clave_emp not in posiciones_por_empresa:
             posiciones_por_empresa[clave_emp] = {
