@@ -73,10 +73,12 @@ def _leer_drips_informe_fiscal_ing(archivos_pdf, mapa_emp_isin: dict):
     desde el PDF del Informe Fiscal anual de ING (apartado G2).
     Usa extract_tables() para evitar que los nombres en varias líneas
     (ej. BRITISH AMERICAN / TOBACCO) descoloquen el ISIN y el importe.
+    Incluye respaldo para el formato antiguo de 2022 (ISIN antes del mercado).
     """
     drips_detectados = []
     errores = []
 
+    # Formato moderno (ISIN al final de la línea)
     patron_stock_div_fallback = re.compile(
         r"([A-Z0-9][A-Z0-9\s\.\-&/]+?)\s+"
         r"(?:Internacional|Nacional)\s+"
@@ -85,6 +87,18 @@ def _leer_drips_informe_fiscal_ing(archivos_pdf, mapa_emp_isin: dict):
         r"(\d+(?:[.,]\d+)?)\s+"
         r"(\d{1,3}(?:\.\d{3})*,\d{2})\s*€?\s*"
         r"(?:[A-Z\s]{0,35})?\(([A-Z]{2}[A-Z0-9]{10})\)",
+        re.IGNORECASE,
+    )
+
+    # Formato antiguo 2022 (ISIN justo después del nombre, antes de Internacional/Nacional)
+    patron_stock_div_2022 = re.compile(
+        r"([A-Z0-9][A-Z0-9\s\.\-&/]+?)\s*"
+        r"\(([A-Z]{2}[A-Z0-9]{10})\)\s+"
+        r"(?:Internacional|Nacional)\s+"
+        r"(\d{2}/\d{2}/\d{4})\s+"
+        r"STOCK\s+DIVIDEND\s+"
+        r"(\d+(?:[.,]\d+)?)\s+"
+        r"(\d{1,3}(?:\.\d{3})*,\d{2})\s*€?",
         re.IGNORECASE,
     )
 
@@ -174,6 +188,45 @@ def _leer_drips_informe_fiscal_ing(archivos_pdf, mapa_emp_isin: dict):
                                 encontrados_pagina += 1
 
                     # Respaldo por texto plano si la página no tenía bordes de tabla detectables
+                    if encontrados_pagina == 0:
+                        texto_limpio = re.sub(r"\s+", " ", t_plain).strip()
+
+                        # 1) Formato antiguo 2022: EMPRESA (ISIN) Internacional FECHA STOCK DIVIDEND TITULOS IMPORTE
+                        for m in patron_stock_div_2022.finditer(texto_limpio):
+                            nombre_raw = re.sub(r"\s+", " ", m.group(1)).strip().upper()
+                            nombre_raw = re.sub(
+                                r"^(?:.*?\b\d{10}\s+\d+\s+|.*?\d+,\d{2}\s*€?\s+|.*?TOTAL\s+(?:ADQUISICI[OÓ]N|TRANSMISI[OÓ]N)\s+)",
+                                "",
+                                nombre_raw,
+                            ).strip()
+                            isin_val = m.group(2).strip().upper()
+                            fecha_raw = m.group(3).strip()
+                            titulos_val = float(euro_a_numero(m.group(4)))
+                            importe_val = round(float(euro_a_numero(m.group(5))), 2)
+
+                            try:
+                                fecha_sql = datetime.strptime(fecha_raw, "%d/%m/%Y").strftime("%Y-%m-%d")
+                            except Exception:
+                                fecha_sql = fecha_raw
+
+                            empresa_cat = mapa_emp_isin.get(isin_val, {}).get("NombreING") or nombre_raw
+                            precio_unit = round(importe_val / titulos_val, 4) if titulos_val > 0 else 0.0
+
+                            encontrados_archivo.append(
+                                {
+                                    "Guardar": True,
+                                    "Archivo": archivo.name,
+                                    "Fecha": fecha_sql,
+                                    "Empresa": empresa_cat.upper(),
+                                    "ISIN": isin_val,
+                                    "Titulos": titulos_val,
+                                    "PrecioUnitEUR": precio_unit,
+                                    "ImporteTotalEUR": importe_val,
+                                    "Notas": f"DRIP / Stock Dividend ({archivo.name})",
+                                }
+                            )
+                            encontrados_pagina += 1
+
                     if encontrados_pagina == 0:
                         texto_limpio = re.sub(r"\s+", " ", t_plain).strip()
                         for m in patron_stock_div_fallback.finditer(texto_limpio):
