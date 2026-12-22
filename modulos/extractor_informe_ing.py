@@ -1,376 +1,276 @@
-import gc
 import re
 import time
+from collections import Counter
 from datetime import datetime
+
 import pandas as pd
 import pdfplumber
 import streamlit as st
+
 from schema_db import Tablas
-from utils import euro_a_numero, formatear_moneda, get_supabase
+from utils import MAP_DERECHOS_MATRIZ, euro_a_numero, formatear_moneda, get_supabase
+
+IMPORTE = r"(-?\d{1,3}(?:\.\d{3})*,\d{2})\s*€"
+ISIN = r"[A-Z]{2}[A-Z0-9]{9}\d"
+# Filas de la sección B: VALOR MERCADO CONCEPTO BRUTO [RET_ORIGEN] RET_DESTINO
+RE_DIVIDENDO = re.compile(
+    rf"^(?P<valor>.+?)\s+(?P<mercado>Nacional|Internacional)\s+"
+    rf"(?P<concepto>(?i:dividendo|primas? de(?: asistencia| emisi[oó]n)?))\s+"
+    rf"(?P<importes>{IMPORTE}(?:\s+{IMPORTE})+)$"
+)
+# Filas de operaciones (G2): solo interesan los STOCK DIVIDEND y los ISIN
+RE_OPERACION = re.compile(
+    rf"^(?P<valor>.+?)\s+(?:Nacional|Internacional)\s+(?P<fecha>\d{{2}}/\d{{2}}/\d{{4}})\s+"
+    rf"(?P<tipo>.+?)\s+\d+\s+{IMPORTE}$"
+)
+# Filas de la cartera a 31/12: ISIN - NOMBRE MERCADO ...
+RE_CARTERA = re.compile(rf"^({ISIN})\s*-\s*(.*?)\s*(?:Nacional|Internacional)\s")
+RE_NOMBRE = re.compile(r"^[A-Z0-9ÁÉÍÓÚÑ .&/\-]+$")
+RE_CUENTA = re.compile(r"^\d{10}\s+\d+$")
 
 
-def _inferir_pais_por_isin(isin: str, empresa: str = "") -> str:
-    """Infiere el país fiscal a partir del prefijo ISO del ISIN o del nombre."""
-    cod = str(isin or "").strip().upper()[:2]
-    mapa_iso = {
-        "ES": "España",
-        "US": "EE. UU.",
-        "GB": "Reino Unido",
-        "FR": "Francia",
-        "DE": "Alemania",
-        "NL": "Países Bajos",
-        "IT": "Italia",
-        "PT": "Portugal",
-        "CH": "Suiza",
-        "BE": "Bélgica",
-        "IE": "Irlanda",
-        "CA": "Canadá",
-        "JP": "Japón",
-        "NO": "Noruega",
-        "SE": "Suecia",
-        "FI": "Finlandia",
+def _norm(nombre: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(nombre or "").upper())
+
+
+def _es_continuacion(linea: str) -> bool:
+    """Segunda línea de un nombre largo (ej. 'MOET HENNESSY', 'CORP')."""
+    return bool(RE_NOMBRE.match(linea)) and not RE_CUENTA.match(linea)
+
+
+def _isins_del_pdf(lineas: list) -> dict:
+    """Relaciona nombre -> ISIN usando la cartera y las operaciones del propio informe."""
+    mapa = {}
+    for i, linea in enumerate(lineas):
+        cartera = RE_CARTERA.match(linea)
+        operacion = RE_OPERACION.match(linea)
+        if cartera:
+            isin, partes = cartera.group(1), [cartera.group(2)]
+            for sig in lineas[i + 1 : i + 4]:
+                if not _es_continuacion(sig):
+                    break
+                partes.append(sig)
+            mapa[_norm(" ".join(partes))] = isin
+        elif operacion:
+            partes = [operacion.group("valor")]
+            for sig in lineas[i + 1 : i + 4]:
+                if RE_OPERACION.match(sig):  # ya es otra operación: esta no trae ISIN
+                    break
+                m = re.search(rf"\(({ISIN})\)", sig)
+                if m:
+                    partes.append(sig[: m.start()])
+                    mapa.setdefault(_norm(" ".join(partes)), m.group(1))
+                    break
+                partes.append(sig)
+    mapa.pop("", None)
+    return mapa
+
+
+def _buscar_isin(valor: str, *mapas: dict) -> str:
+    # Derechos (IBE.D, ACS.D.07.25...) -> ISIN de la empresa matriz
+    for prefijo, (_, isin) in MAP_DERECHOS_MATRIZ.items():
+        if valor.upper().startswith(prefijo):
+            return isin
+    clave = _norm(valor)
+    for mapa in mapas:
+        if clave in mapa:
+            return mapa[clave]
+    # Coincidencia parcial, solo si apunta a un único ISIN
+    for mapa in mapas:
+        candidatos = {v for k, v in mapa.items() if len(clave) >= 4 and (k.startswith(clave) or clave.startswith(k))}
+        if len(candidatos) == 1:
+            return candidatos.pop()
+    return ""
+
+
+def _pais(isin: str, mercado: str) -> str:
+    paises = {
+        "ES": "España", "US": "EE. UU.", "GB": "Reino Unido", "FR": "Francia",
+        "DE": "Alemania", "NL": "Países Bajos",
     }
-    if cod in mapa_iso:
-        return mapa_iso[cod]
-    emp_u = str(empresa or "").upper()
-    if "UNITED KINGDOM" in emp_u or "BRITAIN" in emp_u:
-        return "Reino Unido"
-    return "Extranjero"
+    if mercado == "Nacional":
+        return "España"
+    return paises.get(isin[:2], "Extranjero")
 
 
-def _calcular_retencion_recuperable(pais: str, bruto: float, ret_origen: float) -> float:
-    """Calcula la retención en origen recuperable estimada (tope habitual del 15%)."""
-    if ret_origen <= 0 or bruto <= 0:
-        return 0.0
-    p_u = str(pais or "").strip().upper()
-    if p_u in ("ESPAÑA", "ES", "REINO UNIDO", "UK"):
-        return 0.0
-    return round(min(ret_origen, bruto * 0.15), 2)
+def _parsear_informe(archivo, catalogo: dict, ejercicio_defecto: int):
+    """Devuelve (filas, avisos) de un Informe Fiscal de ING."""
+    with pdfplumber.open(archivo) as pdf:
+        texto = "\n".join(p.extract_text() or "" for p in pdf.pages)
+    lineas = [l.strip() for l in texto.splitlines() if l.strip()]
+
+    m_anio = re.search(r"Informaci[oó]n\s+Fiscal\s+(\d{4})", texto, re.IGNORECASE)
+    ejercicio = int(m_anio.group(1)) if m_anio else int(ejercicio_defecto)
+    isins_pdf = _isins_del_pdf(lineas)
+
+    filas, avisos = [], []
+
+    def _fila(valor, mercado, concepto, fecha, isin, bruto, ret_ori, ret_des):
+        pais = _pais(isin, mercado)
+        recuperable = 0.0
+        if pais not in ("España", "Reino Unido") and ret_ori > 0:
+            recuperable = round(min(ret_ori, bruto * 0.15), 2)
+        filas.append(
+            {
+                "Guardar": True, "Archivo": archivo.name, "ejercicio_fiscal": ejercicio,
+                "fecha": fecha, "isin": isin, "empresa": valor.upper(), "pais": pais,
+                "concepto": concepto, "importe_bruto": bruto, "retencion_origen": ret_ori,
+                "retencion_destino": ret_des, "retencion_recuperable": recuperable,
+            }
+        )
+
+    for i, linea in enumerate(lineas):
+        sig = lineas[i + 1] if i + 1 < len(lineas) else ""
+        div = RE_DIVIDENDO.match(linea)
+        if div:
+            valor, mercado = div.group("valor"), div.group("mercado")
+            concepto = div.group("concepto").upper()
+            if sig.lower() in ("asistencia", "emisión", "emision"):
+                concepto = f"{concepto} {sig.upper()}"
+            elif _es_continuacion(sig):
+                valor = f"{valor} {sig}"
+            nums = [round(euro_a_numero(x), 2) for x in re.findall(IMPORTE, div.group("importes"))]
+            bruto, ret_des = nums[0], nums[-1]
+            ret_ori = nums[1] if len(nums) == 3 else 0.0
+            isin = _buscar_isin(valor, catalogo, isins_pdf)
+            _fila(valor, mercado, concepto, None, isin, bruto, ret_ori, ret_des)
+            continue
+
+        op = RE_OPERACION.match(linea)
+        if op and op.group("tipo") == "STOCK DIVIDEND":
+            m_isin = re.search(rf"\(({ISIN})\)", " ".join(lineas[i + 1 : i + 4]))
+            isin = m_isin.group(1) if m_isin else ""
+            valor = op.group("valor")
+            if not sig.startswith("(") and _es_continuacion(sig):
+                valor = f"{valor} {sig}"
+            fecha = datetime.strptime(op.group("fecha"), "%d/%m/%Y").strftime("%Y-%m-%d")
+            bruto = round(euro_a_numero(re.findall(IMPORTE, linea)[-1]), 2)
+            _fila(valor, "Internacional", "STOCK DIVIDEND", fecha, isin, bruto, 0.0, 0.0)
+
+    # Cuadre contra las líneas "Totales:" del propio informe
+    declarado = [0.0, 0.0, 0.0]
+    for linea in lineas:
+        if linea.startswith("Totales:"):
+            nums = [euro_a_numero(x) for x in re.findall(IMPORTE, linea)]
+            declarado[0] += nums[0]
+            declarado[2] += nums[-1]
+            if len(nums) == 3:
+                declarado[1] += nums[1]
+    cash = [f for f in filas if f["concepto"] != "STOCK DIVIDEND"]
+    for nombre, campo, total in zip(
+        ("Bruto", "Retención origen", "Retención destino"),
+        ("importe_bruto", "retencion_origen", "retencion_destino"),
+        declarado,
+    ):
+        leido = sum(f[campo] for f in cash)
+        if abs(leido - total) > 0.01:
+            avisos.append(f"{archivo.name}: {nombre} leído {formatear_moneda(leido)} ≠ informe {formatear_moneda(total)}")
+
+    return filas, avisos
 
 
-def _parsear_pdfs_informe_ing(archivos_pdf, mapa_isin_empresa: dict, ejercicio_defecto: int):
-    """
-    Extrae filas de dividendos y rendimientos del Informe Fiscal de ING.
-    Prioriza tablas (pdfplumber.extract_tables) y usa respaldo regex sobre texto normalizado.
-    """
-    registros = []
-    errores = []
-
-    patron_linea = re.compile(
-        r"(?P<empresa>[A-Z0-9][A-Z0-9\s\.\-&/]+?)\s+"
-        r"(?P<fecha>\d{2}/\d{2}/\d{4})\s+"
-        r"(?P<concepto>DIVIDENDO(?:\s+EN\s+EFECTIVO|\s+ORDINARIO|\s+EXTRAORDINARIO)?|RENDIMIENTO|CUP[ÓO]N)\s+"
-        r"(?P<bruto>\d{1,3}(?:\.\d{3})*,\d{2})\s+"
-        r"(?P<ret_ori>\d{1,3}(?:\.\d{3})*,\d{2})\s+"
-        r"(?P<ret_des>\d{1,3}(?:\.\d{3})*,\d{2})"
-        r"(?:\s+\((?P<isin>[A-Z]{2}[A-Z0-9]{10})\))?",
-        re.IGNORECASE,
+def _firma(r) -> tuple:
+    return (
+        int(r["ejercicio_fiscal"]),
+        str(r.get("isin") or "").upper(),
+        str(r.get("empresa") or "").upper(),
+        str(r.get("concepto") or "").upper(),
+        round(float(r.get("importe_bruto") or 0), 2),
+        round(float(r.get("retencion_destino") or 0), 2),
     )
 
-    for archivo in archivos_pdf:
-        try:
-            encontrados = 0
-            with pdfplumber.open(archivo) as pdf:
-                for idx_p, pagina in enumerate(pdf.pages, start=1):
-                    texto_plano = pagina.extract_text() or ""
-                    tablas = pagina.extract_tables() or []
 
-                    # 1) Lectura estructurada por tablas (dividendos y rendimientos)
-                    for tabla in tablas:
-                        for fila in tabla:
-                            if not fila:
-                                continue
-                            celdas = [re.sub(r"\s+", " ", str(c or "")).strip() for c in fila]
-                            texto_fila = " ".join(celdas).upper()
-                            if not any(
-                                k in texto_fila
-                                for k in ("DIVIDENDO", "CUPÓN", "CUPON", "RENDIMIENTO", "INTERÉS", "INTERES")
-                            ):
-                                continue
+def _guardar(supabase, df: pd.DataFrame):
+    """Inserta solo lo que falta. Respeta cobros idénticos repetidos (mismo importe dos veces al año)."""
+    existentes = Counter()
+    for ej in sorted({int(x) for x in df["ejercicio_fiscal"]}):
+        res = (
+            supabase.table(Tablas.INFORME_ING)
+            .select("ejercicio_fiscal, isin, empresa, concepto, importe_bruto, retencion_destino")
+            .eq("ejercicio_fiscal", ej)
+            .execute()
+        )
+        existentes.update(_firma(r) for r in res.data or [])
 
-                            m_isin = re.search(r"\b([A-Z]{2}[A-Z0-9]{10})\b", texto_fila)
-                            isin = m_isin.group(1) if m_isin else ""
+    payload, omitidos = [], 0
+    for r in df.drop(columns=["Guardar", "Archivo"]).to_dict("records"):
+        firma = _firma(r)
+        if existentes[firma] > 0:
+            existentes[firma] -= 1
+            omitidos += 1
+            continue
+        r["fecha"] = r["fecha"] if isinstance(r["fecha"], str) and r["fecha"].strip() else None
+        r["isin"] = str(r["isin"] or "").strip().upper()
+        payload.append(r)
 
-                            m_fecha = re.search(r"\b(\d{2}/\d{2}/\d{4})\b", texto_fila)
-                            fecha_sql = ""
-                            ejercicio = int(ejercicio_defecto)
-                            if m_fecha:
-                                try:
-                                    dt = datetime.strptime(m_fecha.group(1), "%d/%m/%Y")
-                                    fecha_sql = dt.strftime("%Y-%m-%d")
-                                    ejercicio = dt.year
-                                except Exception:
-                                    fecha_sql = m_fecha.group(1)
-
-                            importes = [
-                                round(float(euro_a_numero(x)), 2)
-                                for x in re.findall(r"\b\d{1,3}(?:\.\d{3})*,\d{2}\b", texto_fila)
-                            ]
-                            if len(importes) < 2:
-                                continue
-
-                            bruto = abs(importes[0])
-                            ret_ori = abs(importes[1]) if len(importes) >= 3 else 0.0
-                            ret_des = abs(importes[2]) if len(importes) >= 3 else abs(importes[1])
-
-                            empresa_db = mapa_isin_empresa.get(isin, "")
-                            empresa_raw = empresa_db or next(
-                                (c for c in celdas if len(c) > 3 and not re.match(r"^[\d\.,\s€]+$", c)),
-                                isin or "DESCONOCIDA",
-                            )
-                            empresa = re.sub(r"\s*\([A-Z]{2}[A-Z0-9]{10}\)", "", empresa_raw).strip().upper()
-                            concepto = "DIVIDENDO"
-                            if "CUP" in texto_fila:
-                                concepto = "CUPÓN"
-                            elif "RENDIMIENTO" in texto_fila or "INTER" in texto_fila:
-                                concepto = "RENDIMIENTO"
-
-                            pais = _inferir_pais_por_isin(isin, empresa)
-                            ret_recup = _calcular_retencion_recuperable(pais, bruto, ret_ori)
-
-                            registros.append(
-                                {
-                                    "Guardar": True,
-                                    "Archivo": archivo.name,
-                                    "Página": idx_p,
-                                    "ejercicio_fiscal": int(ejercicio),
-                                    "fecha": fecha_sql,
-                                    "isin": isin,
-                                    "empresa": empresa[:250],
-                                    "pais": pais,
-                                    "concepto": concepto,
-                                    "importe_bruto": bruto,
-                                    "retencion_origen": ret_ori,
-                                    "retencion_destino": ret_des,
-                                    "retencion_recuperable": ret_recup,
-                                }
-                            )
-                            encontrados += 1
-
-                    # 2) Respaldo por texto plano si no hubo filas detectadas en tablas
-                    if encontrados == 0 and texto_plano.strip():
-                        texto_limpio = re.sub(r"\s+", " ", texto_plano)
-                        for m in patron_linea.finditer(texto_limpio):
-                            isin = (m.group("isin") or "").strip().upper()
-                            fecha_raw = m.group("fecha")
-                            try:
-                                dt = datetime.strptime(fecha_raw, "%d/%m/%Y")
-                                fecha_sql = dt.strftime("%Y-%m-%d")
-                                ejercicio = dt.year
-                            except Exception:
-                                fecha_sql = fecha_raw
-                                ejercicio = int(ejercicio_defecto)
-
-                            bruto = round(abs(float(euro_a_numero(m.group("bruto")))), 2)
-                            ret_ori = round(abs(float(euro_a_numero(m.group("ret_ori")))), 2)
-                            ret_des = round(abs(float(euro_a_numero(m.group("ret_des")))), 2)
-                            empresa = (mapa_isin_empresa.get(isin) or m.group("empresa")).strip().upper()
-                            pais = _inferir_pais_por_isin(isin, empresa)
-                            ret_recup = _calcular_retencion_recuperable(pais, bruto, ret_ori)
-
-                            registros.append(
-                                {
-                                    "Guardar": True,
-                                    "Archivo": archivo.name,
-                                    "Página": idx_p,
-                                    "ejercicio_fiscal": int(ejercicio),
-                                    "fecha": fecha_sql,
-                                    "isin": isin,
-                                    "empresa": empresa[:250],
-                                    "pais": pais,
-                                    "concepto": m.group("concepto").strip().upper(),
-                                    "importe_bruto": bruto,
-                                    "retencion_origen": ret_ori,
-                                    "retencion_destino": ret_des,
-                                    "retencion_recuperable": ret_recup,
-                                }
-                            )
-        except Exception as e:
-            errores.append(f"{archivo.name}: {e}")
-        finally:
-            gc.collect()
-
-    return registros, errores
+    if payload:
+        supabase.table(Tablas.INFORME_ING).insert(payload).execute()
+    return len(payload), omitidos
 
 
 def mostrar_extractor_ing():
-    """Solicita el PDF del Informe Fiscal de ING, lo lee y permite guardarlo en Supabase."""
     st.markdown("## Extractor Informe Fiscal ING")
-    st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Sube el PDF de tu Informe Fiscal anual de ING para extraer dividendos y retenciones hacia <code>informefiscaling</code>.</p>",
-        unsafe_allow_html=True,
-    )
+    st.caption("Sube el PDF anual de ING para extraer dividendos, primas, retenciones y STOCK DIVIDEND.")
 
-    supabase = None
     try:
         supabase = get_supabase()
     except Exception as e:
-        st.warning(f"⚠️ No se pudo conectar con Supabase al cargar el formulario: {e}")
+        st.error(f"❌ Error de conexión con Supabase: {e}")
+        return
 
-    ejercicio_defecto = datetime.now().year - 1
-    ejercicio_sel = st.number_input(
-        "📅 Ejercicio fiscal por defecto",
-        min_value=2018,
-        max_value=2050,
-        value=ejercicio_defecto,
-        key="ing_ext_ejercicio",
+    ejercicio = st.number_input(
+        "📅 Ejercicio fiscal (si no se detecta en el PDF)",
+        min_value=2018, max_value=2050, value=datetime.now().year - 1, key="ing_ext_ejercicio",
     )
-
-    mapa_isin_empresa = {}
-    if supabase is not None:
-        try:
-            res_emp = supabase.table(Tablas.EMPRESAS).select("ISIN, NombreING").execute()
-            for r in res_emp.data or []:
-                isn = str(r.get("ISIN") or "").strip().upper()
-                nom = str(r.get("NombreING") or "").strip().upper()
-                if isn and nom:
-                    mapa_isin_empresa[isn] = nom
-        except Exception as e:
-            st.caption(f"Aviso: no se pudo cargar el catálogo de empresas ({e}).")
-
     archivos = st.file_uploader(
-        "📄 Sube aquí tu Informe Fiscal de ING (PDF)",
-        type=["pdf"],
-        accept_multiple_files=True,
-        key="uploader_informe_fiscal_ing_pdf_v3",
+        "📄 Informe Fiscal de ING (PDF)", type=["pdf"], accept_multiple_files=True, key="uploader_informe_ing",
     )
-
     if not archivos:
-        st.info("👆 Selecciona o arrastra uno o varios archivos PDF del Informe Fiscal de ING para comenzar la lectura.")
         return
 
-    firma = "|".join(f"{a.name}:{a.size}" for a in archivos)
-    if st.session_state.get("ing_ext_firma") != firma:
-        with st.spinner("Leyendo PDF(s) del Informe Fiscal de ING..."):
-            filas, errores = _parsear_pdfs_informe_ing(archivos, mapa_isin_empresa, int(ejercicio_sel))
-        st.session_state["ing_ext_firma"] = firma
-        st.session_state["ing_ext_filas"] = filas
-        st.session_state["ing_ext_errores"] = errores
+    catalogo = {}
+    try:
+        res = supabase.table(Tablas.EMPRESAS).select("ISIN, NombreING").execute()
+        for r in res.data or []:
+            if r.get("ISIN") and r.get("NombreING"):
+                catalogo[_norm(r["NombreING"])] = str(r["ISIN"]).strip().upper()
+    except Exception as e:
+        st.caption(f"Aviso: no se pudo cargar el catálogo de empresas ({e}).")
 
-    for err in st.session_state.get("ing_ext_errores", []):
-        st.warning(f"⚠️ Error leyendo `{err}`")
+    filas, avisos = [], []
+    for archivo in archivos:
+        try:
+            archivo.seek(0)
+            f, a = _parsear_informe(archivo, catalogo, ejercicio)
+            filas += f
+            avisos += a
+        except Exception as e:
+            avisos.append(f"{archivo.name}: {e}")
 
-    filas = st.session_state.get("ing_ext_filas", [])
+    for aviso in avisos:
+        st.warning(f"⚠️ {aviso}")
     if not filas:
-        st.warning(
-            "⚠️ No se detectaron filas de dividendos/rendimientos en el PDF subido. Comprueba que el PDF tenga texto seleccionable (no escaneado)."
-        )
-        if st.button("🔄 Reintentar lectura del PDF", key="btn_retry_ing_empty"):
-            st.session_state.pop("ing_ext_firma", None)
-            st.rerun()
+        st.warning("No se han detectado dividendos en el PDF.")
         return
+    if not avisos:
+        st.success("✅ Los importes leídos cuadran con los totales del informe.")
 
-    st.markdown(f"##### 👀 Se han detectado **{len(filas)}** operaciones (revisa o edita antes de guardar):")
-    df_edit = st.data_editor(
-        pd.DataFrame(filas),
-        use_container_width=True,
-        hide_index=True,
-        key="editor_informe_fiscal_ing",
-        column_config={
-            "Guardar": st.column_config.CheckboxColumn("Guardar", default=True),
-            "Archivo": st.column_config.TextColumn("Archivo", disabled=True),
-            "Página": st.column_config.NumberColumn("Pág.", disabled=True),
-            "ejercicio_fiscal": st.column_config.NumberColumn("Ejercicio", format="%d"),
-            "fecha": st.column_config.TextColumn("Fecha (YYYY-MM-DD)"),
-            "isin": st.column_config.TextColumn("ISIN"),
-            "empresa": st.column_config.TextColumn("Empresa"),
-            "pais": st.column_config.TextColumn("País"),
-            "concepto": st.column_config.TextColumn("Concepto"),
-            "importe_bruto": st.column_config.NumberColumn("Bruto (€)", format="%.2f €"),
-            "retencion_origen": st.column_config.NumberColumn("Ret. Origen (€)", format="%.2f €"),
-            "retencion_destino": st.column_config.NumberColumn("Ret. Destino (€)", format="%.2f €"),
-            "retencion_recuperable": st.column_config.NumberColumn("Recup. (€)", format="%.2f €"),
-        },
+    df = st.data_editor(
+        pd.DataFrame(filas), use_container_width=True, hide_index=True,
+        key="editor_informe_ing_" + "_".join(f"{a.name}{a.size}" for a in archivos),
     )
+    sel = df[df["Guardar"] == True]
 
-    df_guardar = df_edit[df_edit["Guardar"] == True].copy()
-    k1, k2, k3 = st.columns(3)
-    k1.metric("Filas seleccionadas", len(df_guardar))
-    k2.metric(
-        "Bruto total",
-        formatear_moneda(pd.to_numeric(df_guardar["importe_bruto"], errors="coerce").sum()),
-    )
-    k3.metric(
-        "Ret. destino total",
-        formatear_moneda(pd.to_numeric(df_guardar["retencion_destino"], errors="coerce").sum()),
-    )
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Filas", len(sel))
+    k2.metric("Bruto", formatear_moneda(sel["importe_bruto"].sum()))
+    k3.metric("Ret. origen", formatear_moneda(sel["retencion_origen"].sum()))
+    k4.metric("Ret. destino", formatear_moneda(sel["retencion_destino"].sum()))
 
-    col_g, col_r = st.columns([3, 1])
-    with col_g:
-        guardar_click = st.button(
-            f"☁️ Guardar {len(df_guardar)} registro(s) en Supabase ({Tablas.INFORME_ING})",
-            type="primary",
-            use_container_width=True,
-            disabled=df_guardar.empty,
-        )
-    with col_r:
-        if st.button("🔄 Releer PDF", use_container_width=True, key="btn_reload_ing_pdf"):
-            st.session_state.pop("ing_ext_firma", None)
-            st.session_state.pop("ing_ext_filas", None)
-            st.session_state.pop("ing_ext_errores", None)
-            time.sleep(0.2)
-            st.rerun()
-
-    if guardar_click:
-        if supabase is None:
-            st.error("❌ No hay conexión activa con Supabase para guardar los registros.")
-            return
-        with st.spinner("Comprobando duplicados y guardando en Supabase..."):
-            try:
-                ejercicios = sorted({int(x) for x in df_guardar["ejercicio_fiscal"].dropna()})
-                firmas_existentes = set()
-                for ej in ejercicios:
-                    res_ex = (
-                        supabase.table(Tablas.INFORME_ING)
-                        .select("ejercicio_fiscal, isin, empresa, importe_bruto, retencion_destino")
-                        .eq("ejercicio_fiscal", ej)
-                        .execute()
-                    )
-                    for r in res_ex.data or []:
-                        firmas_existentes.add(
-                            f"{r.get('ejercicio_fiscal')}|{str(r.get('isin') or '').upper()}|{str(r.get('empresa') or '').upper()}|{round(float(r.get('importe_bruto') or 0), 2)}|{round(float(r.get('retencion_destino') or 0), 2)}"
-                        )
-
-                payload, omitidos = [], 0
-                for _, r in df_guardar.iterrows():
-                    ej = int(r["ejercicio_fiscal"])
-                    isin = str(r["isin"] or "").strip().upper()
-                    emp = str(r["empresa"] or "").strip().upper()
-                    bruto = round(float(r["importe_bruto"] or 0.0), 2)
-                    ret_des = round(float(r["retencion_destino"] or 0.0), 2)
-                    ret_ori = round(float(r["retencion_origen"] or 0.0), 2)
-                    ret_rec = round(float(r["retencion_recuperable"] or 0.0), 2)
-
-                    firma_row = f"{ej}|{isin}|{emp}|{bruto}|{ret_des}"
-                    if firma_row in firmas_existentes:
-                        omitidos += 1
-                        continue
-
-                    payload.append(
-                        {
-                            "ejercicio_fiscal": ej,
-                            "fecha": str(r["fecha"] or "").strip() or None,
-                            "isin": isin[:20],
-                            "empresa": emp[:250],
-                            "pais": str(r["pais"] or "").strip()[:80],
-                            "concepto": str(r["concepto"] or "DIVIDENDO").strip().upper()[:60],
-                            "importe_bruto": bruto,
-                            "retencion_origen": ret_ori,
-                            "retencion_destino": ret_des,
-                            "retencion_recuperable": ret_rec,
-                        }
-                    )
-                    firmas_existentes.add(firma_row)
-
-                if payload:
-                    supabase.table(Tablas.INFORME_ING).insert(payload).execute()
-                    st.success(f"✅ Guardados {len(payload)} registros (omitidos {omitidos} duplicados).")
-                    st.session_state.pop("ing_ext_firma", None)
-                    st.session_state.pop("ing_ext_filas", None)
-                    st.session_state.pop("ing_ext_errores", None)
-                    time.sleep(1.2)
-                    st.rerun()
-                else:
-                    st.info(f"ℹ️ Todos los registros ({omitidos}) ya existían en `{Tablas.INFORME_ING}`.")
-            except Exception as e:
-                st.error(f"❌ Error al guardar en `{Tablas.INFORME_ING}`: {e}")
+    if st.button(f"☁️ Guardar {len(sel)} registro(s)", type="primary", use_container_width=True, disabled=sel.empty):
+        try:
+            nuevos, omitidos = _guardar(supabase, sel)
+            st.success(f"✅ Guardados {nuevos} registros (omitidos {omitidos} duplicados).")
+            time.sleep(1)
+        except Exception as e:
+            st.error(f"❌ Error al guardar en `{Tablas.INFORME_ING}`: {e}")
