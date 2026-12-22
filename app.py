@@ -65,7 +65,7 @@ paginas = {
         ),
         st.Page(
             mostrar_gestor_manual,
-            title="Movimientos Manuales",
+            title="Movimientos Dividendos",
             icon=":material/edit_note:",
             url_path="movimientos-manuales",
         ),
