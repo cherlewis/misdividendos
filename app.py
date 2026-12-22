@@ -6,13 +6,17 @@ from modulos.gestores import (
     mostrar_gestor_derechos,
     mostrar_gestor_manual,
 )
+
 from modulos.extractores import (
     mostrar_dividendos_excel,
     mostrar_compras_ventas,
     mostrar_renombrador_pdfs,
-    mostrar_extractor_ing,
-    mostrar_extractor_aeat,
 )
+
+from modulos.extractor_informe_ing import mostrar_extractor_ing
+
+from modulos.extractor_aeat import mostrar_extractor_aeat
+
 from modulos.auditorias import (
     mostrar_auditoria_pro,
     mostrar_auditoria_movs_aeat,
