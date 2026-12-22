@@ -1,6 +1,5 @@
 import gc
 import re
-import time
 from collections import Counter
 from datetime import datetime
 
@@ -153,12 +152,12 @@ def _guardar(supabase, df: pd.DataFrame):
         )
         existentes.update(_firma(r) for r in res.data or [])
 
-    payload, omitidos = [], 0
+    payload, omitidos = [], []
     for r in df.to_dict("records"):
         firma = _firma(r)
         if existentes[firma] > 0:
             existentes[firma] -= 1
-            omitidos += 1
+            omitidos.append(r)
             continue
         payload.append(
             {
@@ -169,14 +168,14 @@ def _guardar(supabase, df: pd.DataFrame):
                 "clave": str(r["clave"] or "D").strip()[:60],
                 "importe_integro": firma[1],
                 "retenciones": firma[2],
-                **{c: _texto(r.get(c)) or None for c in ("nif_emisor", "nif_declarante", "nombre_declarante", "tipo")},
+                **{c: _texto(r.get(c)) for c in ("nif_emisor", "nif_declarante", "nombre_declarante", "tipo")},
                 **{c: round(float(_texto(r.get(c)) or 0), 2) for c in ("penalizacion", "gastos_deducibles")},
             }
         )
 
     if payload:
         supabase.table(Tablas.INFORME_AEAT).insert(payload).execute()
-    return len(payload), omitidos
+    return payload, omitidos
 
 
 def mostrar_extractor_aeat():
@@ -263,7 +262,16 @@ def mostrar_extractor_aeat():
     ):
         try:
             nuevos, omitidos = _guardar(supabase, df_guardar)
-            st.success(f"✅ Guardados {nuevos} registros (omitidos {omitidos} duplicados).")
-            time.sleep(1.2)
+            st.success(f"✅ Guardados {len(nuevos)} registros (omitidos {len(omitidos)} duplicados).")
+            columnas = ["codigo_emisor", "nombre_emisor", "isin", "clave", "importe_integro", "retenciones"]
+            for titulo, filas_tabla in (
+                ("Los valores que se guardan son:", nuevos),
+                ("Los valores duplicados son:", omitidos),
+            ):
+                st.markdown(f"##### {titulo}")
+                if filas_tabla:
+                    st.dataframe(pd.DataFrame(filas_tabla)[columnas], use_container_width=True, hide_index=True)
+                else:
+                    st.caption("Ninguno.")
         except Exception as e:
             st.error(f"❌ Error al guardar en `{Tablas.INFORME_AEAT}`: {e}")
