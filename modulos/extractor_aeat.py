@@ -12,12 +12,28 @@ from schema_db import Tablas
 from utils import euro_a_numero, formatear_moneda, get_supabase
 
 
+def _texto(v) -> str:
+    return "" if v is None or pd.isna(v) else str(v).strip()
+
+
+def _nombre_por_isin(isin: str, mapa_emisor_isin: dict) -> str:
+    """Busca el nombre en el catálogo; los derechos ES06 se asocian a su matriz."""
+    for nombre, cod in mapa_emisor_isin.items():
+        if cod == isin:
+            return nombre
+    if isin.startswith("ES06"):
+        for nombre, cod in mapa_emisor_isin.items():
+            if cod.startswith("ES01") and cod[4:9] == isin[4:9]:
+                return f"{nombre} DERECHOS"
+    return ""
+
+
 def _parsear_fuente_aeat(archivo, mapa_emisor_isin: dict, ejercicio_defecto: int):
     """Lee datos fiscales de Hacienda (PDF, CSV o XLSX) y los normaliza para `informefiscalaeat`."""
     filas = []
     nombre = archivo.name.lower()
 
-    def _fila(cod, emisor, isin, clave, bruto, ret):
+    def _fila(cod, emisor, isin, clave, bruto, ret, **extra):
         filas.append(
             {
                 "Guardar": True,
@@ -26,9 +42,10 @@ def _parsear_fuente_aeat(archivo, mapa_emisor_isin: dict, ejercicio_defecto: int
                 "codigo_emisor": cod[:30],
                 "nombre_emisor": emisor[:250],
                 "isin": isin[:20],
-                "clave": clave[:10],
+                "clave": clave[:60],
                 "importe_integro": bruto,
                 "retenciones": ret,
+                **extra,
             }
         )
 
@@ -44,24 +61,44 @@ def _parsear_fuente_aeat(archivo, mapa_emisor_isin: dict, ejercicio_defecto: int
             return next((c for c in candidatos if c in df_raw.columns), None)
 
         c_emisor = _col(["nombre emisor", "emisor", "nombre_emisor", "entidad"])
-        c_cod = _col(["codigo emisor", "código emisor", "codigo_emisor", "nif"])
-        c_isin = _col(["isin", "codigo isin", "código"])
-        c_clave = _col(["clave", "concepto", "tipo"])
+        c_cod = _col(["codigo emisor", "código emisor", "codigo_emisor", "código", "codigo"])
+        c_isin = _col(["isin", "codigo isin", "código isin"])
+        c_clave = _col(["clave", "concepto"])
         c_bruto = _col(["importe íntegro", "importe integro", "importe_integro", "bruto"])
         c_ret = _col(["retenciones", "retención", "retencion"])
 
+        if not (c_emisor and c_bruto and c_ret):
+            raise ValueError("faltan las columnas de emisor, importe íntegro o retenciones")
+
         for _, r in df_raw.iterrows():
-            emisor = str(r.get(c_emisor, "") if c_emisor else "").strip().upper()
-            cod = str(r.get(c_cod, "") if c_cod else "").strip().upper()
-            isin = str(r.get(c_isin, "") if c_isin else "").replace(" ", "").strip().upper()
-            if not isin:
-                isin = mapa_emisor_isin.get(emisor, "")
-            bruto = round(float(euro_a_numero(r.get(c_bruto, 0.0) if c_bruto else 0.0)), 2)
-            ret = round(float(euro_a_numero(r.get(c_ret, 0.0) if c_ret else 0.0)), 2)
-            clave = str(r.get(c_clave, "D") if c_clave else "D").strip().upper()
-            if bruto == 0 and ret == 0 and not emisor:
+            emisor = _texto(r.get(c_emisor)).upper()
+            bruto = round(float(euro_a_numero(r.get(c_bruto))), 2)
+            ret = round(float(euro_a_numero(r.get(c_ret))), 2)
+            if not emisor and bruto == 0 and ret == 0:
                 continue
-            _fila(cod, emisor, isin, clave, bruto, ret)
+
+            isin = _texto(r.get(c_isin)).replace(" ", "").upper() if c_isin else ""
+            # Hacienda suele poner "CODIGO: <ISIN>" en lugar del nombre
+            m = re.match(r"CODIGO:\s*([A-Z]{2}[A-Z0-9]{10})$", emisor)
+            if m:
+                isin = m.group(1)
+                emisor = _nombre_por_isin(isin, mapa_emisor_isin) or isin
+            isin = isin or mapa_emisor_isin.get(emisor, "")
+
+            _fila(
+                _texto(r.get(c_cod)).upper() if c_cod else "",
+                emisor,
+                isin,
+                _texto(r.get(c_clave)) if c_clave else "D",
+                bruto,
+                ret,
+                nif_emisor=_texto(r.get("nif emisor")),
+                nif_declarante=_texto(r.get("nif declarante")),
+                nombre_declarante=_texto(r.get("nombre declarante")),
+                tipo=_texto(r.get("tipo")),
+                penalizacion=round(float(euro_a_numero(r.get("penalización"))), 2),
+                gastos_deducibles=round(float(euro_a_numero(r.get("gastos deducibles"))), 2),
+            )
         return filas
 
     # Lectura de PDF AEAT
@@ -127,9 +164,11 @@ def _guardar(supabase, df: pd.DataFrame):
                 "codigo_emisor": str(r["codigo_emisor"] or "").strip().upper()[:30],
                 "nombre_emisor": str(r["nombre_emisor"] or "").strip().upper()[:250],
                 "isin": str(r["isin"] or "").strip().upper()[:20],
-                "clave": str(r["clave"] or "D").strip().upper()[:10],
+                "clave": str(r["clave"] or "D").strip()[:60],
                 "importe_integro": firma[1],
                 "retenciones": firma[2],
+                **{c: _texto(r.get(c)) or None for c in ("nif_emisor", "nif_declarante", "nombre_declarante", "tipo")},
+                **{c: round(float(_texto(r.get(c)) or 0), 2) for c in ("penalizacion", "gastos_deducibles")},
             }
         )
 
