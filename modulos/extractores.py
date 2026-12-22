@@ -1484,25 +1484,3 @@ def mostrar_renombrador_pdfs():
         type="primary",
         use_container_width=True,
     )
-
-
-### ==========================================
-### 📄 EXTRACTOR INFORME FISCAL ING
-### ==========================================
-def mostrar_extractor_ing():
-    st.markdown("## Extractor Informe Fiscal ING")
-    st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Procesa tu informe fiscal anual de ING para extraer dividendos y retenciones.</p>",
-        unsafe_allow_html=True,
-    )
-
-
-### ==========================================
-### 🏛️ EXTRACTOR INFORME FISCAL AEAT
-### ==========================================
-def mostrar_extractor_aeat():
-    st.markdown("## Extractor Total del Informe Fiscal AEAT")
-    st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Sube el archivo Excel o CSV de tus datos fiscales descargado de Hacienda. Traducirá nombres, cazará ISINs y validará coherencia con tu BD.</p>",
-        unsafe_allow_html=True,
-    )
