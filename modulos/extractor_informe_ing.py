@@ -50,7 +50,7 @@ def _calcular_retencion_recuperable(pais: str, bruto: float, ret_origen: float) 
 
 def _parsear_pdfs_informe_ing(archivos_pdf, mapa_isin_empresa: dict, ejercicio_defecto: int):
     """
-    Extrae filas de dividendos / STOCK DIVIDEND (DRIPs) / rendimientos del Informe Fiscal de ING.
+    Extrae filas de dividendos y rendimientos del Informe Fiscal de ING.
     Prioriza tablas (pdfplumber.extract_tables) y usa respaldo regex sobre texto normalizado.
     """
     registros = []
@@ -59,22 +59,11 @@ def _parsear_pdfs_informe_ing(archivos_pdf, mapa_isin_empresa: dict, ejercicio_d
     patron_linea = re.compile(
         r"(?P<empresa>[A-Z0-9][A-Z0-9\s\.\-&/]+?)\s+"
         r"(?P<fecha>\d{2}/\d{2}/\d{4})\s+"
-        r"(?P<concepto>DIVIDENDO(?:\s+STOCK)?|STOCK\s+DIVIDEND|RENDIMIENTO|CUP[ÓO]N)\s+"
+        r"(?P<concepto>DIVIDENDO(?:\s+EN\s+EFECTIVO|\s+ORDINARIO|\s+EXTRAORDINARIO)?|RENDIMIENTO|CUP[ÓO]N)\s+"
         r"(?P<bruto>\d{1,3}(?:\.\d{3})*,\d{2})\s+"
         r"(?P<ret_ori>\d{1,3}(?:\.\d{3})*,\d{2})\s+"
         r"(?P<ret_des>\d{1,3}(?:\.\d{3})*,\d{2})"
         r"(?:\s+\((?P<isin>[A-Z]{2}[A-Z0-9]{10})\))?",
-        re.IGNORECASE,
-    )
-
-    patron_stock_div = re.compile(
-        r"([A-Z0-9][A-Z0-9\s\.\-&/]+?)\s+"
-        r"(?:Internacional|Nacional)\s+"
-        r"(\d{2}/\d{2}/\d{4})\s+"
-        r"STOCK\s+DIVIDEND\s+"
-        r"(\d+(?:[.,]\d+)?)\s+"
-        r"(\d{1,3}(?:\.\d{3})*,\d{2})\s*€?\s*"
-        r"(?:[A-Z\s]{0,35})?\(([A-Z]{2}[A-Z0-9]{10})\)",
         re.IGNORECASE,
     )
 
@@ -86,7 +75,7 @@ def _parsear_pdfs_informe_ing(archivos_pdf, mapa_isin_empresa: dict, ejercicio_d
                     texto_plano = pagina.extract_text() or ""
                     tablas = pagina.extract_tables() or []
 
-                    # 1) Lectura estructurada por tablas
+                    # 1) Lectura estructurada por tablas (dividendos y rendimientos)
                     for tabla in tablas:
                         for fila in tabla:
                             if not fila:
@@ -95,7 +84,7 @@ def _parsear_pdfs_informe_ing(archivos_pdf, mapa_isin_empresa: dict, ejercicio_d
                             texto_fila = " ".join(celdas).upper()
                             if not any(
                                 k in texto_fila
-                                for k in ("DIVIDENDO", "STOCK DIVIDEND", "CUPÓN", "CUPON", "RENDIMIENTO")
+                                for k in ("DIVIDENDO", "CUPÓN", "CUPON", "RENDIMIENTO", "INTERÉS", "INTERES")
                             ):
                                 continue
 
@@ -117,24 +106,12 @@ def _parsear_pdfs_informe_ing(archivos_pdf, mapa_isin_empresa: dict, ejercicio_d
                                 round(float(euro_a_numero(x)), 2)
                                 for x in re.findall(r"\b\d{1,3}(?:\.\d{3})*,\d{2}\b", texto_fila)
                             ]
-                            if len(importes) < 1:
+                            if len(importes) < 2:
                                 continue
 
-                            es_stock_div = "STOCK DIVIDEND" in texto_fila
-                            if es_stock_div and len(importes) == 1:
-                                bruto = abs(importes[0])
-                                ret_ori = 0.0
-                                ret_des = 0.0
-                            elif len(importes) >= 3:
-                                bruto = abs(importes[0])
-                                ret_ori = abs(importes[1])
-                                ret_des = abs(importes[2])
-                            elif len(importes) == 2:
-                                bruto = abs(importes[0])
-                                ret_ori = 0.0
-                                ret_des = abs(importes[1])
-                            else:
-                                continue
+                            bruto = abs(importes[0])
+                            ret_ori = abs(importes[1]) if len(importes) >= 3 else 0.0
+                            ret_des = abs(importes[2]) if len(importes) >= 3 else abs(importes[1])
 
                             empresa_db = mapa_isin_empresa.get(isin, "")
                             empresa_raw = empresa_db or next(
@@ -142,7 +119,12 @@ def _parsear_pdfs_informe_ing(archivos_pdf, mapa_isin_empresa: dict, ejercicio_d
                                 isin or "DESCONOCIDA",
                             )
                             empresa = re.sub(r"\s*\([A-Z]{2}[A-Z0-9]{10}\)", "", empresa_raw).strip().upper()
-                            concepto = "STOCK DIVIDEND" if es_stock_div else "DIVIDENDO"
+                            concepto = "DIVIDENDO"
+                            if "CUP" in texto_fila:
+                                concepto = "CUPÓN"
+                            elif "RENDIMIENTO" in texto_fila or "INTER" in texto_fila:
+                                concepto = "RENDIMIENTO"
+
                             pais = _inferir_pais_por_isin(isin, empresa)
                             ret_recup = _calcular_retencion_recuperable(pais, bruto, ret_ori)
 
@@ -203,40 +185,6 @@ def _parsear_pdfs_informe_ing(archivos_pdf, mapa_isin_empresa: dict, ejercicio_d
                                     "retencion_recuperable": ret_recup,
                                 }
                             )
-
-                        for m in patron_stock_div.finditer(texto_limpio):
-                            isin = m.group(5).strip().upper()
-                            fecha_raw = m.group(2).strip()
-                            try:
-                                dt = datetime.strptime(fecha_raw, "%d/%m/%Y")
-                                fecha_sql = dt.strftime("%Y-%m-%d")
-                                ejercicio = dt.year
-                            except Exception:
-                                fecha_sql = fecha_raw
-                                ejercicio = int(ejercicio_defecto)
-
-                            bruto = round(abs(float(euro_a_numero(m.group(4)))), 2)
-                            empresa_raw = m.group(1).strip().upper()
-                            empresa = (mapa_isin_empresa.get(isin) or empresa_raw).strip().upper()
-                            pais = _inferir_pais_por_isin(isin, empresa)
-
-                            registros.append(
-                                {
-                                    "Guardar": True,
-                                    "Archivo": archivo.name,
-                                    "Página": idx_p,
-                                    "ejercicio_fiscal": int(ejercicio),
-                                    "fecha": fecha_sql,
-                                    "isin": isin,
-                                    "empresa": empresa[:250],
-                                    "pais": pais,
-                                    "concepto": "STOCK DIVIDEND",
-                                    "importe_bruto": bruto,
-                                    "retencion_origen": 0.0,
-                                    "retencion_destino": 0.0,
-                                    "retencion_recuperable": 0.0,
-                                }
-                            )
         except Exception as e:
             errores.append(f"{archivo.name}: {e}")
         finally:
@@ -249,24 +197,13 @@ def mostrar_extractor_ing():
     """Solicita el PDF del Informe Fiscal de ING, lo lee y permite guardarlo en Supabase."""
     st.markdown("## Extractor Informe Fiscal ING")
     st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Sube el PDF de tu Informe Fiscal anual de ING para extraer dividendos, retenciones y <code>STOCK DIVIDEND</code> hacia <code>informefiscaling</code>.</p>",
+        "<p style='color: #8FA3C2; margin-top:-10px;'>Sube el PDF de tu Informe Fiscal anual de ING para extraer dividendos y retenciones hacia <code>informefiscaling</code>.</p>",
         unsafe_allow_html=True,
     )
-
-    with st.expander("🛠️ Depuración (estado del módulo y uploader)", expanded=True):
-        st.write(
-            {
-                "modulo": __name__,
-                "archivo": __file__,
-                "streamlit_version": st.__version__,
-                "session_keys_ing": [k for k in st.session_state.keys() if "ing" in k.lower()],
-            }
-        )
 
     supabase = None
     try:
         supabase = get_supabase()
-        st.caption("✅ Conexión Supabase inicializada.")
     except Exception as e:
         st.warning(f"⚠️ No se pudo conectar con Supabase al cargar el formulario: {e}")
 
@@ -291,24 +228,15 @@ def mostrar_extractor_ing():
         except Exception as e:
             st.caption(f"Aviso: no se pudo cargar el catálogo de empresas ({e}).")
 
-    archivos = None
-    try:
-        archivos = st.file_uploader(
-            "📄 Sube aquí tu Informe Fiscal de ING (PDF)",
-            type=["pdf"],
-            accept_multiple_files=True,
-            key="uploader_informe_fiscal_ing_pdf_v3",
-        )
-    except Exception as e:
-        st.error(f"❌ Excepción al renderizar st.file_uploader: {e}")
+    archivos = st.file_uploader(
+        "📄 Sube aquí tu Informe Fiscal de ING (PDF)",
+        type=["pdf"],
+        accept_multiple_files=True,
+        key="uploader_informe_fiscal_ing_pdf_v3",
+    )
 
     if not archivos:
         st.info("👆 Selecciona o arrastra uno o varios archivos PDF del Informe Fiscal de ING para comenzar la lectura.")
-        if st.button("🧹 Limpiar caché/estado ING", key="btn_clear_ing_debug"):
-            for k in list(st.session_state.keys()):
-                if "ing_ext" in k or "informe_fiscal_ing" in k:
-                    st.session_state.pop(k, None)
-            st.rerun()
         return
 
     firma = "|".join(f"{a.name}:{a.size}" for a in archivos)
