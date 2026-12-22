@@ -199,7 +199,8 @@ def _guardar(supabase, df: pd.DataFrame):
             existentes[firma] -= 1
             omitidos += 1
             continue
-        r["fecha"] = r["fecha"] if isinstance(r["fecha"], str) and r["fecha"].strip() else None
+        f = r.pop("fecha", None)  # en la tabla la columna es fecha_abono
+        r["fecha_abono"] = f.strip() if isinstance(f, str) and f.strip() else None
         r["isin"] = str(r["isin"] or "").strip().upper()
         payload.append(r)
 
