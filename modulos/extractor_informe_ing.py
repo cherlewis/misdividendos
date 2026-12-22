@@ -253,11 +253,11 @@ def mostrar_extractor_ing():
         unsafe_allow_html=True,
     )
 
+    supabase = None
     try:
         supabase = get_supabase()
     except Exception as e:
-        st.error(f"❌ Error de conexión con Supabase: {e}")
-        return
+        st.warning(f"⚠️ No se pudo conectar con Supabase al cargar el formulario: {e}")
 
     ejercicio_defecto = datetime.now().year - 1
     ejercicio_sel = st.number_input(
@@ -269,21 +269,22 @@ def mostrar_extractor_ing():
     )
 
     mapa_isin_empresa = {}
-    try:
-        res_emp = supabase.table(Tablas.EMPRESAS).select("ISIN, NombreING").execute()
-        for r in res_emp.data or []:
-            isn = str(r.get("ISIN") or "").strip().upper()
-            nom = str(r.get("NombreING") or "").strip().upper()
-            if isn and nom:
-                mapa_isin_empresa[isn] = nom
-    except Exception:
-        pass
+    if supabase is not None:
+        try:
+            res_emp = supabase.table(Tablas.EMPRESAS).select("ISIN, NombreING").execute()
+            for r in res_emp.data or []:
+                isn = str(r.get("ISIN") or "").strip().upper()
+                nom = str(r.get("NombreING") or "").strip().upper()
+                if isn and nom:
+                    mapa_isin_empresa[isn] = nom
+        except Exception as e:
+            st.caption(f"Aviso: no se pudo cargar el catálogo de empresas ({e}).")
 
     archivos = st.file_uploader(
         "📄 Sube aquí tu Informe Fiscal de ING (PDF)",
         type=["pdf"],
         accept_multiple_files=True,
-        key="uploader_informe_fiscal_ing_pdf",
+        key="uploader_informe_fiscal_ing_pdf_v2",
     )
 
     if not archivos:
@@ -363,6 +364,9 @@ def mostrar_extractor_ing():
             st.rerun()
 
     if guardar_click:
+        if supabase is None:
+            st.error("❌ No hay conexión activa con Supabase para guardar los registros.")
+            return
         with st.spinner("Comprobando duplicados y guardando en Supabase..."):
             try:
                 ejercicios = sorted({int(x) for x in df_guardar["ejercicio_fiscal"].dropna()})
