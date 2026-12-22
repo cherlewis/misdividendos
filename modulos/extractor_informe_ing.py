@@ -253,9 +253,20 @@ def mostrar_extractor_ing():
         unsafe_allow_html=True,
     )
 
+    with st.expander("🛠️ Depuración (estado del módulo y uploader)", expanded=True):
+        st.write(
+            {
+                "modulo": __name__,
+                "archivo": __file__,
+                "streamlit_version": st.__version__,
+                "session_keys_ing": [k for k in st.session_state.keys() if "ing" in k.lower()],
+            }
+        )
+
     supabase = None
     try:
         supabase = get_supabase()
+        st.caption("✅ Conexión Supabase inicializada.")
     except Exception as e:
         st.warning(f"⚠️ No se pudo conectar con Supabase al cargar el formulario: {e}")
 
@@ -280,15 +291,24 @@ def mostrar_extractor_ing():
         except Exception as e:
             st.caption(f"Aviso: no se pudo cargar el catálogo de empresas ({e}).")
 
-    archivos = st.file_uploader(
-        "📄 Sube aquí tu Informe Fiscal de ING (PDF)",
-        type=["pdf"],
-        accept_multiple_files=True,
-        key="uploader_informe_fiscal_ing_pdf_v2",
-    )
+    archivos = None
+    try:
+        archivos = st.file_uploader(
+            "📄 Sube aquí tu Informe Fiscal de ING (PDF)",
+            type=["pdf"],
+            accept_multiple_files=True,
+            key="uploader_informe_fiscal_ing_pdf_v3",
+        )
+    except Exception as e:
+        st.error(f"❌ Excepción al renderizar st.file_uploader: {e}")
 
     if not archivos:
         st.info("👆 Selecciona o arrastra uno o varios archivos PDF del Informe Fiscal de ING para comenzar la lectura.")
+        if st.button("🧹 Limpiar caché/estado ING", key="btn_clear_ing_debug"):
+            for k in list(st.session_state.keys()):
+                if "ing_ext" in k or "informe_fiscal_ing" in k:
+                    st.session_state.pop(k, None)
+            st.rerun()
         return
 
     firma = "|".join(f"{a.name}:{a.size}" for a in archivos)
