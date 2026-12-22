@@ -491,47 +491,45 @@ def mostrar_gestor_empresas():
         ["➕ Añadir", "✏️ Editar", "📋 Ver Tabla", "🔄 Importar / Exportar", "🚨 Peligro"]
     )
 
-        with tab1:
-            st.subheader(f"Movimientos registrados: {año_seleccionado}")
-            if not df_movs.empty:
-                cols_orden = [
-                    "id", "fecha", "empresa", "concepto", "pais", "isin",
-                    "bruto_ing", "ret_origen_ing", "ret_destino_ing", "neto_ing",
-                    "Bruto_Extranjero", "Recupera_ret_origen", "ejercicio_fiscal",
-                ]
-                df_display = df_movs[[c for c in cols_orden if c in df_movs.columns]].copy()
+    with tab1:
+        st.subheader("Añadir una nueva empresa")
+        with st.form("form_add", clear_on_submit=True):
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                isin_add = st.text_input("ISIN (ej. US7134481081)")
+                nombre_add = st.text_input("Nombre en ING")
+                nombre_hac_add = st.text_input("Nombre en Hacienda")
+            with col2:
+                pais_add = st.text_input("País (ej. 🇺🇸 USA)")
+                sector_add = st.text_input("Sector")
+                subsector_add = st.text_input("Subsector")
+            with col3:
+                cap_add = st.text_input("Capitalización (ej. Large CAP)")
+                ticker_add = st.text_input("Ticker (Google, ej. NASDAQ:PEP)")
+                ticker_y_add = st.text_input("Ticker Yahoo (ej. PEP)")
+                moneda_add = st.text_input("Moneda (ej. USD, EUR)")
 
-                f1, f2 = st.columns(2)
-                for columna, etiqueta, caja in (("empresa", "🏢 Empresa", f1), ("pais", "🌍 País", f2)):
-                    if columna in df_display.columns:
-                        valores = df_display[columna].fillna("").astype(str).str.strip()
-                        elegidos = caja.multiselect(
-                            etiqueta,
-                            sorted(v for v in valores.unique() if v),
-                            placeholder="Todos",
-                            key=f"filtro_div_{columna}",
-                        )
-                        if elegidos:
-                            df_display = df_display[valores.isin(elegidos)]
+            if st.form_submit_button("💾 Guardar Empresa", type="primary"):
+                if nombre_add and isin_add:
+                    nueva_empresa = {
+                        "ISIN": isin_add,
+                        "NombreING": nombre_add,
+                        "NombreHacienda": nombre_hac_add,
+                        "Pais": pais_add,
+                        "Sector": sector_add,
+                        "Subsector": subsector_add,
+                        "Capitalizacion": cap_add,
+                        "Ticker": ticker_add,
+                        "TickerYahoo": ticker_y_add,
+                        "MonedaCotizacion": moneda_add,
+                    }
+                    supabase.table(Tablas.EMPRESAS).insert(nueva_empresa).execute()
+                    st.success(f"✅ ¡{nombre_add} guardada correctamente!")
+                    time.sleep(1.5)
+                    st.rerun()
+                else:
+                    st.warning("⚠️ El Nombre en ING y el ISIN son obligatorios.")
 
-                st.caption(f"Mostrando {len(df_display)} de {len(df_movs)} movimientos.")
-
-                fila_totales = {col: "" for col in df_display.columns}
-                fila_totales["fecha"] = "TOTALES"
-                for col in [
-                    "bruto_ing", "ret_origen_ing", "ret_destino_ing", "neto_ing",
-                    "Bruto_Extranjero", "Recupera_ret_origen",
-                ]:
-                    if col in df_display.columns:
-                        fila_totales[col] = round(pd.to_numeric(df_display[col], errors="coerce").sum(), 2)
-
-                df_final = pd.concat([df_display, pd.DataFrame([fila_totales])], ignore_index=True)
-                st.dataframe(df_final, use_container_width=True, hide_index=True)
-            else:
-                st.info(f"ℹ️ No hay datos para el año {año_seleccionado}.")
-
-    
-    
     with tab2:
         st.subheader("Editar datos de una empresa")
         if not df_empresas.empty:
@@ -2030,20 +2028,33 @@ def mostrar_gestor_manual():
                     "Recupera_ret_origen",
                     "ejercicio_fiscal",
                 ]
-                cols_mostrar = [c for c in cols_orden if c in df_movs.columns]
-                df_display = df_movs[cols_mostrar].copy()
+                df_display = df_movs[[c for c in cols_orden if c in df_movs.columns]].copy()
+
+                f1, f2 = st.columns(2)
+                for columna, etiqueta, caja in (("empresa", "🏢 Empresa", f1), ("pais", "🌍 País", f2)):
+                    if columna in df_display.columns:
+                        valores = df_display[columna].fillna("").astype(str).str.strip()
+                        elegidos = caja.multiselect(
+                            etiqueta,
+                            sorted(v for v in valores.unique() if v),
+                            placeholder="Todos",
+                            key=f"filtro_div_{columna}",
+                        )
+                        if elegidos:
+                            df_display = df_display[valores.isin(elegidos)]
+
+                st.caption(f"Mostrando {len(df_display)} de {len(df_movs)} movimientos.")
 
                 fila_totales = {col: "" for col in df_display.columns}
                 fila_totales["fecha"] = "TOTALES"
-                cols_a_sumar = [
+                for col in [
                     "bruto_ing",
                     "ret_origen_ing",
                     "ret_destino_ing",
                     "neto_ing",
                     "Bruto_Extranjero",
                     "Recupera_ret_origen",
-                ]
-                for col in cols_a_sumar:
+                ]:
                     if col in df_display.columns:
                         fila_totales[col] = round(pd.to_numeric(df_display[col], errors="coerce").sum(), 2)
 
@@ -2149,7 +2160,6 @@ def mostrar_gestor_manual():
 
                 if st.button("❌ Eliminar Registro"):
                     id_del = int(sel_del.split(" | ")[0].replace("ID: ", ""))
-
                     supabase.table(Tablas.DIVIDENDOS).delete().eq("id", id_del).execute()
                     st.success("🗑️ Eliminado.")
                     time.sleep(1)
