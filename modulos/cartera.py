@@ -28,6 +28,30 @@ def _obtener_proximos_dividendos_yahoo(tickers_tuple: tuple):
     Consulta en Yahoo Finance los próximos dividendos ya anunciados (sin estimaciones)
     para cada ticker activo en cartera.
     """
+    def _normalizar_fecha(valor):
+        """Convierte date, datetime, Timestamp, lista o timestamp Unix a pd.Timestamp sin zona horaria."""
+        if valor is None:
+            return None
+        if isinstance(valor, (list, tuple)):
+            valor = valor[0] if valor else None
+            if valor is None:
+                return None
+        try:
+            if isinstance(valor, (int, float)):
+                # Evitar valores 0 o negativos
+                if valor <= 0:
+                    return None
+                ts = pd.to_datetime(valor, unit="s", errors="coerce")
+            else:
+                ts = pd.to_datetime(valor, errors="coerce")
+            if ts is None or pd.isna(ts):
+                return None
+            if getattr(ts, "tzinfo", None) is not None:
+                ts = ts.tz_localize(None)
+            return ts.normalize()
+        except Exception:
+            return None
+
     hoy = pd.Timestamp.now().normalize()
     anunciados = []
 
@@ -37,39 +61,39 @@ def _obtener_proximos_dividendos_yahoo(tickers_tuple: tuple):
             continue
         try:
             t = yf.Ticker(tk)
-            info = t.info or {}
-            cal = t.calendar or {}
+            info = {}
+            cal = {}
+            try:
+                info = t.info or {}
+            except Exception:
+                info = {}
+            try:
+                cal = t.calendar or {}
+            except Exception:
+                cal = {}
 
             ex_date = None
             pay_date = None
 
-            # 1) Intentamos desde ticker.calendar
+            # 1) Desde ticker.calendar (soportando dict con claves en mayúsculas/minúsculas o listas)
             if isinstance(cal, dict):
-                ex_val = cal.get("Ex-Dividend Date")
-                pay_val = cal.get("Dividend Date")
-                if ex_val:
-                    ex_date = pd.to_datetime(ex_val, errors="coerce")
-                if pay_val:
-                    pay_date = pd.to_datetime(pay_val, errors="coerce")
+                ex_date = _normalizar_fecha(cal.get("Ex-Dividend Date") or cal.get("exDividendDate"))
+                pay_date = _normalizar_fecha(cal.get("Dividend Date") or cal.get("dividendDate"))
 
             # 2) Fallback desde ticker.info (timestamps Unix)
-            if (ex_date is None or pd.isna(ex_date)) and info.get("exDividendDate"):
-                ex_date = pd.to_datetime(info.get("exDividendDate"), unit="s", errors="coerce")
-            if (pay_date is None or pd.isna(pay_date)) and info.get("dividendDate"):
-                pay_date = pd.to_datetime(info.get("dividendDate"), unit="s", errors="coerce")
+            if ex_date is None and info.get("exDividendDate"):
+                ex_date = _normalizar_fecha(info.get("exDividendDate"))
+            if pay_date is None and info.get("dividendDate"):
+                pay_date = _normalizar_fecha(info.get("dividendDate"))
 
-            if ex_date is not None and pd.notna(ex_date):
-                ex_date = ex_date.tz_localize(None).normalize() if ex_date.tzinfo else ex_date.normalize()
-            else:
-                ex_date = None
+            # Elegimos la fecha futura disponible (priorizando fecha de pago)
+            fecha_ref = None
+            if pay_date is not None and pay_date >= hoy:
+                fecha_ref = pay_date
+            elif ex_date is not None and ex_date >= hoy:
+                fecha_ref = ex_date
 
-            if pay_date is not None and pd.notna(pay_date):
-                pay_date = pay_date.tz_localize(None).normalize() if pay_date.tzinfo else pay_date.normalize()
-            else:
-                pay_date = None
-
-            fecha_ref = pay_date or ex_date
-            if fecha_ref is None or fecha_ref < hoy:
+            if fecha_ref is None:
                 continue
 
             # Importe del último dividendo anunciado por acción (si está disponible)
