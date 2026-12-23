@@ -99,6 +99,77 @@ def _mostrar_calendario_dividendos():
                         for _, r in df_m.iterrows():
                             lineas.append(f"`{int(r['dia']):02d}` · **{r['empresa']}** ({formatear_moneda(float(r[col_val]))})")
                         st.markdown("<br>".join(lineas), unsafe_allow_html=True)
+
+
+def _color_positivo_negativo(val):
+    """Aplica color verde a valores positivos y rojo a negativos en tablas pandas Styler."""
+    try:
+        n = float(val)
+        if n > 0.005:
+            return "color: #4ade80; font-weight: 600;"
+        if n < -0.005:
+            return "color: #f87171; font-weight: 600;"
+    except Exception:
+        pass
+    return ""
+
+
+def mostrar_cartera():
+    """Vista principal de Mi Cartera con KPIs, posiciones activas, evolución, distribución, lotes, ventas y dividendos."""
+    col_tit, col_btn = st.columns([4, 1])
+    with col_tit:
+        st.markdown("## Mi Cartera")
+        st.markdown(
+            "<p style='color: #8FA3C2; margin-top:-10px;'>Seguimiento en tiempo real con cálculo FIFO, scrips liberados y operaciones corporativas.</p>",
+            unsafe_allow_html=True,
+        )
+    with col_btn:
+        st.markdown("<br>", unsafe_allow_html=True)
+        if st.button("🔄 Actualizar precios", use_container_width=True):
+            obtener_cotizaciones_y_divisas.clear()
+            obtener_metricas_dividendos_5y.clear()
+            st.rerun()
+
+    with st.spinner("Calculando cartera y descargando cotizaciones en vivo..."):
+        df_pos, df_lotes, df_ventas, meta = calcular_cartera_completa(cargar_cotizaciones=True)
+
+    if meta.get("hora_precios"):
+        st.caption(f"Precios actualizados a las **{meta['hora_precios']}** (caché 15 min).")
+
+    for aviso in meta.get("avisos", []):
+        st.warning(f"⚠️ {aviso}")
+
+    if meta.get("sin_ticker"):
+        with st.expander(f"ℹ️ {len(meta['sin_ticker'])} empresa(s) sin Ticker Yahoo configurado"):
+            st.write(", ".join(meta["sin_ticker"]))
+
+    if df_pos.empty:
+        invertido_total = 0.0
+        valor_total = 0.0
+        plusvalia_latente = 0.0
+        plusvalia_lat_pct = 0.0
+        divs_netos_activas = 0.0
+        rent_total_eur = 0.0
+        rent_total_pct = 0.0
+        hoy_eur = 0.0
+        hoy_pct = 0.0
+    else:
+        invertido_total = float(df_pos["Invertido (€)"].sum())
+        valor_total = float(df_pos["Valor Actual (€)"].sum())
+        plusvalia_latente = valor_total - invertido_total
+        plusvalia_lat_pct = (plusvalia_latente / invertido_total * 100.0) if invertido_total > 0 else 0.0
+        divs_netos_activas = float(df_pos["Div. Netos (€)"].sum())
+        rent_total_eur = plusvalia_latente + divs_netos_activas
+        rent_total_pct = (rent_total_eur / invertido_total * 100.0) if invertido_total > 0 else 0.0
+        hoy_eur = float(df_pos["Hoy (€)"].sum())
+        valor_ayer = valor_total - hoy_eur
+        hoy_pct = (hoy_eur / valor_ayer * 100.0) if valor_ayer > 0 else 0.0
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric(
+        "Valor Total Cartera",
+        formatear_moneda(valor_total),
+        delta=f"Hoy: {formatear_moneda(hoy_eur)} ({hoy_pct:+.2f}%)".replace(".", ","),
     )
     k2.metric(
         "Capital Invertido",
