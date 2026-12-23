@@ -54,6 +54,7 @@ def _obtener_proximos_dividendos_yahoo(tickers_tuple: tuple):
 
     hoy = pd.Timestamp.now().normalize()
     anunciados = []
+    debug_rows = []
 
     for tk_raw in tickers_tuple:
         tk = str(tk_raw or "").strip()
@@ -63,17 +64,21 @@ def _obtener_proximos_dividendos_yahoo(tickers_tuple: tuple):
             t = yf.Ticker(tk)
             info = {}
             cal = {}
+            err_msg = ""
             try:
                 info = t.info or {}
-            except Exception:
+            except Exception as e_i:
                 info = {}
+                err_msg = f"info: {e_i}"
             try:
                 cal = t.calendar or {}
-            except Exception:
+            except Exception as e_c:
                 cal = {}
+                err_msg = f"{err_msg} | cal: {e_c}".strip(" |")
 
             ex_date = None
             pay_date = None
+            cal_keys = list(cal.keys()) if isinstance(cal, dict) else str(type(cal))
 
             # 1) Desde ticker.calendar (soportando dict con claves en mayúsculas/minúsculas o listas)
             if isinstance(cal, dict):
@@ -92,6 +97,20 @@ def _obtener_proximos_dividendos_yahoo(tickers_tuple: tuple):
                 fecha_ref = pay_date
             elif ex_date is not None and ex_date >= hoy:
                 fecha_ref = ex_date
+
+            debug_rows.append(
+                {
+                    "Ticker": tk,
+                    "Hoy (Servidor)": hoy.strftime("%Y-%m-%d"),
+                    "Pay Date": pay_date.strftime("%Y-%m-%d") if pay_date is not None else "None",
+                    "Ex-Div Date": ex_date.strftime("%Y-%m-%d") if ex_date is not None else "None",
+                    "Cal Keys": str(cal_keys),
+                    "Info exDiv": str(info.get("exDividendDate")),
+                    "Info divDate": str(info.get("dividendDate")),
+                    "¿Futuro?": "SÍ" if fecha_ref is not None else "NO",
+                    "Error": err_msg,
+                }
+            )
 
             if fecha_ref is None:
                 continue
@@ -115,10 +134,23 @@ def _obtener_proximos_dividendos_yahoo(tickers_tuple: tuple):
                     "Moneda": moneda,
                 }
             )
-        except Exception:
+        except Exception as e:
+            debug_rows.append(
+                {
+                    "Ticker": tk,
+                    "Hoy (Servidor)": hoy.strftime("%Y-%m-%d"),
+                    "Pay Date": "ERROR",
+                    "Ex-Div Date": "ERROR",
+                    "Cal Keys": "—",
+                    "Info exDiv": "—",
+                    "Info divDate": "—",
+                    "¿Futuro?": "NO",
+                    "Error": str(e),
+                }
+            )
             continue
 
-    return anunciados
+    return anunciados, debug_rows
 
 
 def _mostrar_calendario_dividendos(df_pos: pd.DataFrame, fx_map: dict):
@@ -135,10 +167,16 @@ def _mostrar_calendario_dividendos(df_pos: pd.DataFrame, fx_map: dict):
 
     tickers = tuple(sorted({str(t).strip() for t in df_pos["Ticker"].dropna().unique() if str(t).strip() and str(t).strip() != "—"}))
     with st.spinner("Consultando próximos dividendos anunciados en Yahoo Finance..."):
-        anunciados = _obtener_proximos_dividendos_yahoo(tickers)
+        anunciados, debug_rows = _obtener_proximos_dividendos_yahoo(tickers)
 
     if not anunciados:
         st.info("Ninguna de tus empresas tiene todavía un dividendo futuro anunciado en Yahoo Finance.")
+        with st.expander("🔍 Debug: ver respuesta cruda de Yahoo Finance"):
+            st.caption(f"Fecha de referencia (`hoy`): **{pd.Timestamp.now().normalize().strftime('%Y-%m-%d')}**")
+            if debug_rows:
+                st.dataframe(pd.DataFrame(debug_rows), use_container_width=True, hide_index=True)
+            else:
+                st.write("No se consultó ningún ticker.")
         return
 
     mapa_pos = {}
