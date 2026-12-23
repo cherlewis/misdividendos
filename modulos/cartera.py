@@ -1,1217 +1,895 @@
-import re
 from datetime import datetime
 import pandas as pd
-import pdfplumber
 import streamlit as st
-from schema_db import Tablas
-from utils import (
-    euro_a_numero,
-    formatear_moneda,
-    formato_numero_tabla,
-    get_supabase,
-    isin_coincide,
+import yfinance as yf
+from config_ui import PALETA_TWEENVEST
+from modulos.evolucion_cartera import mostrar_evolucion_temporal
+from modulos.graficos_dividendos import mostrar_graficos_dividendos_mensuales
+from modulos.motor_cartera import (
+    calcular_cartera_completa,
+    obtener_cotizaciones_y_divisas,
+    obtener_metricas_dividendos_5y,
 )
+from schema_db import Tablas
+from utils import formatear_moneda, get_supabase
+
+__all__ = ["mostrar_cartera"]
 
 
-# ==========================================
-# ⚖️ AUDITORÍA PRO (DB)
-# ==========================================
-def mostrar_auditoria_pro():
-    st.markdown("## Auditoría Pro (Base de Datos)")
-    st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Cruza los datos directamente desde Supabase, dividendo a dividendo (1 a 1), usando el ADN del ISIN.</p>",
-        unsafe_allow_html=True,
-    )
-
-    hoy = datetime.now()
-    anio_fiscal_defecto = hoy.year + 1 if hoy.month == 12 else hoy.year
-    ejercicio_auditar = st.number_input(
-        "📅 ¿Qué Año Fiscal quieres auditar?", min_value=2020, max_value=2050, value=anio_fiscal_defecto
-    )
-    st.markdown("---")
-
-    if st.button("🔍 Iniciar Auditoría Pro (1 a 1)", type="primary", use_container_width=True):
-        with st.spinner(f"Descargando y emparejando dividendos 1 a 1 del año {ejercicio_auditar}..."):
-            try:
-                supabase = get_supabase()
-                res_ing = (
-                    supabase.table(Tablas.INFORME_ING)
-                    .select(
-                        "id, isin, empresa, importe_bruto, retencion_destino, retencion_origen, concepto, retencion_recuperable, pais"
-                    )
-                    .eq("ejercicio_fiscal", int(ejercicio_auditar))
-                    .execute()
-                )
-                res_aeat = (
-                    supabase.table(Tablas.INFORME_AEAT)
-                    .select("id, isin, codigo_emisor, nombre_emisor, importe_integro, retenciones, clave")
-                    .eq("ejercicio_fiscal", int(ejercicio_auditar))
-                    .execute()
-                )
-
-                if not res_ing.data and not res_aeat.data:
-                    st.warning(f"🤷‍♂️ No hay datos guardados en ninguna de las dos tablas para el año {ejercicio_auditar}.")
-                else:
-                    ing_list = [
-                        {
-                            "id": row["id"],
-                            "isin": str(row.get("isin", "")).replace("\xa0", "").replace(" ", "").strip().upper(),
-                            "empresa": str(row.get("empresa", "")).strip(),
-                            "concepto": str(row.get("concepto", "")).strip(),
-                            "pais": str(row.get("pais", "Desconocido")).strip(),
-                            "bruto": round(float(row.get("importe_bruto", 0)), 2),
-                            "ret": round(float(row.get("retencion_destino", 0)), 2),
-                            "ret_ori": round(float(row.get("retencion_origen", 0)), 2),
-                            "ret_recup": round(float(row.get("retencion_recuperable", 0)), 2),
-                            "comprobado": False,
-                        }
-                        for row in (res_ing.data or [])
-                    ]
-
-                    aeat_list = [
-                        {
-                            "id": row["id"],
-                            "isin": str(row.get("isin", "")).replace("\xa0", "").replace(" ", "").strip().upper(),
-                            "empresa": str(row.get("nombre_emisor", "")).strip(),
-                            "clave": str(row.get("clave", "")).strip(),
-                            "bruto": round(float(row.get("importe_integro", 0)), 2),
-                            "ret": round(float(row.get("retenciones", 0)), 2),
-                            "comprobado": False,
-                        }
-                        for row in (res_aeat.data or [])
-                    ]
-
-                    resultados = []
-                    for div_ing in ing_list:
-                        if div_ing["comprobado"]:
-                            continue
-                        mejor_pareja = next(
-                            (
-                                a
-                                for a in aeat_list
-                                if not a["comprobado"]
-                                and isin_coincide(div_ing["isin"], a["isin"])
-                                and abs(a["bruto"] - div_ing["bruto"]) <= 0.02
-                            ),
-                            None,
-                        )
-                        if mejor_pareja:
-                            div_ing["comprobado"], mejor_pareja["comprobado"] = True, True
-                            dif_b = div_ing["bruto"] - mejor_pareja["bruto"]
-                            dif_r = div_ing["ret"] - mejor_pareja["ret"]
-                            resultados.append(
-                                {
-                                    "Estado": "✅ Ok" if abs(dif_r) <= 0.05 else "⚠️ Descuadre Ret.",
-                                    "Concepto": mejor_pareja["clave"] or div_ing["concepto"],
-                                    "ISIN": (
-                                        f'{div_ing["isin"]} / {mejor_pareja["isin"]}'
-                                        if div_ing["isin"] != mejor_pareja["isin"]
-                                        else div_ing["isin"]
-                                    ),
-                                    "Empresa": div_ing["empresa"] or mejor_pareja["empresa"],
-                                    "Pais": div_ing["pais"],
-                                    "Bruto_ING": div_ing["bruto"],
-                                    "Bruto_AEAT": mejor_pareja["bruto"],
-                                    "Dif_Bruto": dif_b,
-                                    "Ret_ING": div_ing["ret"],
-                                    "Ret_AEAT": mejor_pareja["ret"],
-                                    "Dif_Ret": dif_r,
-                                    "Ret_Ori_ING": div_ing["ret_ori"],
-                                    "Ret_Recuperable_ING": div_ing["ret_recup"],
-                                }
-                            )
-                        else:
-                            resultados.append(
-                                {
-                                    "Estado": "❌ Falta en AEAT",
-                                    "Concepto": div_ing["concepto"],
-                                    "ISIN": div_ing["isin"],
-                                    "Empresa": div_ing["empresa"],
-                                    "Pais": div_ing["pais"],
-                                    "Bruto_ING": div_ing["bruto"],
-                                    "Bruto_AEAT": 0.0,
-                                    "Dif_Bruto": div_ing["bruto"],
-                                    "Ret_ING": div_ing["ret"],
-                                    "Ret_AEAT": 0.0,
-                                    "Dif_Ret": div_ing["ret"],
-                                    "Ret_Ori_ING": div_ing["ret_ori"],
-                                    "Ret_Recuperable_ING": div_ing["ret_recup"],
-                                }
-                            )
-
-                    for div_aeat in aeat_list:
-                        if not div_aeat["comprobado"]:
-                            resultados.append(
-                                {
-                                    "Estado": "❌ Falta en ING",
-                                    "Concepto": div_aeat["clave"],
-                                    "ISIN": div_aeat["isin"],
-                                    "Empresa": div_aeat["empresa"],
-                                    "Pais": "España",
-                                    "Bruto_ING": 0.0,
-                                    "Bruto_AEAT": div_aeat["bruto"],
-                                    "Dif_Bruto": -div_aeat["bruto"],
-                                    "Ret_ING": 0.0,
-                                    "Ret_AEAT": div_aeat["ret"],
-                                    "Dif_Ret": -div_aeat["ret"],
-                                    "Ret_Ori_ING": 0.0,
-                                    "Ret_Recuperable_ING": 0.0,
-                                }
-                            )
-
-                    df_cruce = pd.DataFrame(resultados).sort_values(by=["Estado", "Empresa"], ascending=[False, True])
-                    st.subheader("🎯 Resumen del Cruce Fiscal 1 a 1")
-
-                    tot_bruto_ing = df_cruce["Bruto_ING"].sum()
-                    tot_bruto_aeat = df_cruce["Bruto_AEAT"].sum()
-                    dif_global_bruto = tot_bruto_ing - tot_bruto_aeat
-
-                    tot_bruto_consolidado, tot_bruto_extranjero = 0.0, 0.0
-                    paises_excluidos = ["ESPAÑA", "ES", "", "REINO UNIDO", "UK", "GB", "UNITED KINGDOM", "GREAT BRITAIN"]
-                    empresas_excluidas = ["UNILEVER", "LYONDELLBASELL", "LYB"]
-
-                    for _, row in df_cruce.iterrows():
-                        if "Falta en" in row["Estado"]:
-                            tot_bruto_consolidado += row["Bruto_ING"] if row["Bruto_ING"] != 0 else row["Bruto_AEAT"]
-                        else:
-                            tot_bruto_consolidado += row["Bruto_ING"]
-
-                        pais_upper = str(row.get("Pais", "")).strip().upper()
-                        empresa_upper = str(row.get("Empresa", "")).strip().upper()
-                        if pais_upper not in paises_excluidos and not any(e in empresa_upper for e in empresas_excluidas):
-                            tot_bruto_extranjero += row["Bruto_ING"]
-
-                    tot_bruto_añadir_aeat = df_cruce[df_cruce["Estado"] == "❌ Falta en AEAT"]["Bruto_ING"].sum()
-                    tot_ret_recuperable = df_cruce["Ret_Recuperable_ING"].sum()
-
-                    col1, col2, col3, col4 = st.columns(4)
-                    col1.metric("Bruto Total (ING)", formatear_moneda(tot_bruto_ing))
-                    col2.metric("Bruto Total (AEAT)", formatear_moneda(tot_bruto_aeat))
-                    color_delta = "normal" if abs(dif_global_bruto) <= 1 else ("inverse" if dif_global_bruto < 0 else "off")
-                    col3.metric(
-                        "Descuadre Global Bruto",
-                        f"{dif_global_bruto:,.2f} €",
-                        delta=round(dif_global_bruto, 2),
-                        delta_color=color_delta,
-                    )
-                    col4.metric(
-                        "Bruto Extranjero (Resto)",
-                        formatear_moneda(tot_bruto_extranjero),
-                        help="Suma de los dividendos brutos cobrados en el extranjero. Excluye: España, UK, Unilever y LyondellBasell.",
-                    )
-
-                    st.markdown("<br>", unsafe_allow_html=True)
-                    col5, col6, col7 = st.columns(3)
-                    col5.metric(
-                        "Bruto Consolidado (Cas. 29 y 36)",
-                        formatear_moneda(tot_bruto_consolidado),
-                        help="Valor total y real de tus dividendos para las Casillas 29 y 36 de tu Declaración de la Renta.",
-                    )
-                    col6.metric(
-                        "Bruto a añadir a la declaración",
-                        formatear_moneda(tot_bruto_añadir_aeat),
-                        help="Dinero cobrado según el banco que Hacienda no conoce y debes añadir en tu borrador.",
-                    )
-                    col7.metric(
-                        "Retención Origen Recuperable",
-                        formatear_moneda(tot_ret_recuperable),
-                        help="Suma total de la retención en origen recuperable por doble imposición internacional (Casilla 588).",
-                    )
-
-                    st.markdown("### 🔍 Detalle Dividendo a Dividendo")
-                    df_visual = df_cruce[[c for c in df_cruce.columns if c not in ["Pais", "Ret_Ori_ING"]]].copy()
-                    fila_totales = {col: "" for col in df_visual.columns}
-                    fila_totales["Estado"] = "TOTALES"
-                    for col in [
-                        "Bruto_ING",
-                        "Bruto_AEAT",
-                        "Dif_Bruto",
-                        "Ret_ING",
-                        "Ret_AEAT",
-                        "Dif_Ret",
-                        "Ret_Recuperable_ING",
-                    ]:
-                        if col in df_visual.columns:
-                            fila_totales[col] = df_visual[col].sum()
-                    df_visual = pd.concat([df_visual, pd.DataFrame([fila_totales])], ignore_index=True)
-
-                    df_mostrar = df_visual.style.format(
-                        {
-                            "Bruto_ING": "{:.2f} €",
-                            "Bruto_AEAT": "{:.2f} €",
-                            "Dif_Bruto": "{:.2f} €",
-                            "Ret_ING": "{:.2f} €",
-                            "Ret_AEAT": "{:.2f} €",
-                            "Dif_Ret": "{:.2f} €",
-                            "Ret_Recuperable_ING": "{:.2f} €",
-                        }
-                    ).map(
-                        lambda x: f"color: {'#ff4b4b' if pd.notna(x) and abs(float(x)) > 0.10 else '#21c354'}",
-                        subset=["Dif_Bruto", "Dif_Ret"],
-                    )
-                    st.dataframe(df_mostrar, use_container_width=True, height=600)
-
-                    csv_cruce = df_visual.to_csv(index=False, sep=";").encode("utf-8-sig")
-                    st.download_button(
-                        label="⬇️ Descargar Auditoría (CSV)",
-                        data=csv_cruce,
-                        file_name=f"Auditoria_Pro_1a1_{ejercicio_auditar}.csv",
-                        mime="text/csv",
-                    )
-            except Exception as e:
-                st.error(f"❌ Error interno al realizar la auditoría: {e}")
+MESES_NOMBRES = [
+    "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+    "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
+]
 
 
-# ==========================================
-# ⚖️ AUDITORÍA MOVS vs AEAT
-# ==========================================
-def mostrar_auditoria_movs_aeat():
-    st.markdown("## Auditoría Movs vs AEAT")
-    st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Cruza tus PDFs individuales de dividendos (Movimientos) directamente contra los datos de Hacienda (AEAT).</p>",
-        unsafe_allow_html=True,
-    )
-
-    hoy = datetime.now()
-    anio_fiscal_defecto = hoy.year + 1 if hoy.month == 12 else hoy.year
-    ejercicio_auditar = st.number_input(
-        "📅 ¿Qué Año Fiscal quieres auditar en esta vista?", min_value=2020, max_value=2050, value=anio_fiscal_defecto
-    )
-    st.markdown("---")
-
-    if st.button("🔍 Iniciar Auditoría (Movs vs AEAT)", type="primary", use_container_width=True):
-        with st.spinner(f"Descargando y emparejando Movimientos vs AEAT de {ejercicio_auditar}..."):
-            try:
-                supabase = get_supabase()
-                res_movs = (
-                    supabase.table(Tablas.DIVIDENDOS)
-                    .select("*")
-                    .eq("ejercicio_fiscal", int(ejercicio_auditar))
-                    .execute()
-                )
-                res_aeat = (
-                    supabase.table(Tablas.INFORME_AEAT)
-                    .select("*")
-                    .eq("ejercicio_fiscal", int(ejercicio_auditar))
-                    .execute()
-                )
-
-                if not res_movs.data and not res_aeat.data:
-                    st.warning(f"🤷‍♂️ No hay datos guardados para el año {ejercicio_auditar}.")
-                else:
-                    mov_list = [
-                        {
-                            "id": row["id"],
-                            "isin": str(row.get("isin", "")).replace("\xa0", "").replace(" ", "").strip().upper(),
-                            "empresa": str(row.get("empresa", "")).strip(),
-                            "concepto": str(row.get("concepto", "")).strip(),
-                            "pais": str(row.get("pais", "Desconocido")).strip().upper(),
-                            "bruto": round(float(row.get("bruto_ing") or 0), 2),
-                            "neto": round(float(row.get("neto_ing") or 0), 2),
-                            "ret": round(float(row.get("ret_destino_ing") or 0), 2),
-                            "ret_ori": round(float(row.get("ret_origen_ing") or 0), 2),
-                            "ret_recup": round(float(row.get("Recupera_ret_origen") or 0), 2),
-                            "comprobado": False,
-                        }
-                        for row in (res_movs.data or [])
-                    ]
-
-                    aeat_list = [
-                        {
-                            "id": row["id"],
-                            "isin": str(row.get("isin", "")).replace("\xa0", "").replace(" ", "").strip().upper(),
-                            "empresa": str(row.get("nombre_emisor", "")).strip(),
-                            "clave": str(row.get("clave", "")).strip(),
-                            "bruto": round(float(row.get("importe_integro") or 0), 2),
-                            "ret": round(float(row.get("retenciones") or 0), 2),
-                            "comprobado": False,
-                        }
-                        for row in (res_aeat.data or [])
-                    ]
-
-                    resultados = []
-                    for div_mov in mov_list:
-                        if div_mov["comprobado"]:
-                            continue
-                        mejor_pareja = next(
-                            (
-                                a
-                                for a in aeat_list
-                                if not a["comprobado"]
-                                and isin_coincide(div_mov["isin"], a["isin"])
-                                and abs(a["bruto"] - div_mov["bruto"]) <= 0.02
-                            ),
-                            None,
-                        )
-                        if mejor_pareja:
-                            div_mov["comprobado"], mejor_pareja["comprobado"] = True, True
-                            dif_b = div_mov["bruto"] - mejor_pareja["bruto"]
-                            dif_r = div_mov["ret"] - mejor_pareja["ret"]
-                            resultados.append(
-                                {
-                                    "Estado": "✅ Ok" if abs(dif_r) <= 0.05 and abs(dif_b) <= 0.05 else "⚠️ Descuadre",
-                                    "Concepto": mejor_pareja["clave"] or div_mov["concepto"],
-                                    "ISIN": div_mov["isin"],
-                                    "Empresa": div_mov["empresa"],
-                                    "Pais": div_mov["pais"],
-                                    "Bruto_Movs": div_mov["bruto"],
-                                    "Neto_Movs": div_mov["neto"],
-                                    "Bruto_AEAT": mejor_pareja["bruto"],
-                                    "Dif_Bruto": dif_b,
-                                    "Ret_Movs": div_mov["ret"],
-                                    "Ret_AEAT": mejor_pareja["ret"],
-                                    "Dif_Ret": dif_r,
-                                    "Ret_Ori_Movs": div_mov["ret_ori"],
-                                    "Ret_Recup_Movs": div_mov["ret_recup"],
-                                }
-                            )
-                        else:
-                            resultados.append(
-                                {
-                                    "Estado": "❌ Falta en AEAT",
-                                    "Concepto": div_mov["concepto"],
-                                    "ISIN": div_mov["isin"],
-                                    "Empresa": div_mov["empresa"],
-                                    "Pais": div_mov["pais"],
-                                    "Bruto_Movs": div_mov["bruto"],
-                                    "Neto_Movs": div_mov["neto"],
-                                    "Bruto_AEAT": 0.0,
-                                    "Dif_Bruto": div_mov["bruto"],
-                                    "Ret_Movs": div_mov["ret"],
-                                    "Ret_AEAT": 0.0,
-                                    "Dif_Ret": div_mov["ret"],
-                                    "Ret_Ori_Movs": div_mov["ret_ori"],
-                                    "Ret_Recup_Movs": div_mov["ret_recup"],
-                                }
-                            )
-
-                    for div_aeat in aeat_list:
-                        if not div_aeat["comprobado"]:
-                            resultados.append(
-                                {
-                                    "Estado": "❌ Falta en Movs",
-                                    "Concepto": div_aeat["clave"],
-                                    "ISIN": div_aeat["isin"],
-                                    "Empresa": div_aeat["empresa"],
-                                    "Pais": "ESPAÑA",
-                                    "Bruto_Movs": 0.0,
-                                    "Neto_Movs": 0.0,
-                                    "Bruto_AEAT": div_aeat["bruto"],
-                                    "Dif_Bruto": -div_aeat["bruto"],
-                                    "Ret_Movs": 0.0,
-                                    "Ret_AEAT": div_aeat["ret"],
-                                    "Dif_Ret": -div_aeat["ret"],
-                                    "Ret_Ori_Movs": 0.0,
-                                    "Ret_Recup_Movs": 0.0,
-                                }
-                            )
-
-                    df_cruce = pd.DataFrame(resultados).sort_values(by=["Estado", "Empresa"], ascending=[False, True])
-                    st.subheader("🎯 Resumen del Cruce (Movimientos vs AEAT)")
-
-                    tot_bruto_movs = df_cruce["Bruto_Movs"].sum()
-                    tot_bruto_aeat = df_cruce["Bruto_AEAT"].sum()
-                    dif_global_bruto = tot_bruto_movs - tot_bruto_aeat
-
-                    tot_bruto_consolidado, tot_div_brutos_extranjeros = 0.0, 0.0
-                    for _, row in df_cruce.iterrows():
-                        if "Falta en" in row["Estado"]:
-                            tot_bruto_consolidado += row["Bruto_Movs"] if row["Bruto_Movs"] != 0 else row["Bruto_AEAT"]
-                        else:
-                            tot_bruto_consolidado += row["Bruto_Movs"]
-
-                        if str(row.get("Pais", "")).strip().upper() not in ["ESPAÑA", "ES", ""] and float(
-                            row.get("Ret_Ori_Movs", 0.0)
-                        ) > 0:
-                            tot_div_brutos_extranjeros += row.get("Bruto_Movs", 0.0)
-
-                    tot_bruto_añadir_aeat = df_cruce[df_cruce["Estado"] == "❌ Falta en AEAT"]["Bruto_Movs"].sum()
-                    tot_ret_recuperable = df_cruce["Ret_Recup_Movs"].sum()
-
-                    col1, col2, col3, col4 = st.columns(4)
-                    col1.metric("Bruto Total (Movs)", formatear_moneda(tot_bruto_movs))
-                    col2.metric("Bruto Total (AEAT)", formatear_moneda(tot_bruto_aeat))
-                    color_delta = "normal" if abs(dif_global_bruto) <= 1 else ("inverse" if dif_global_bruto < 0 else "off")
-                    col3.metric(
-                        "Descuadre Global Bruto",
-                        f"{dif_global_bruto:,.2f} €",
-                        delta=round(dif_global_bruto, 2),
-                        delta_color=color_delta,
-                    )
-                    col4.metric(
-                        "Dividendos brutos extranjeros",
-                        formatear_moneda(tot_div_brutos_extranjeros),
-                        help="Suma de importes brutos de empresas NO españolas con retención en origen > 0. Corresponde a la casilla 588.",
-                    )
-
-                    st.markdown("<br>", unsafe_allow_html=True)
-                    col5, col6, col7 = st.columns(3)
-                    col5.metric(
-                        "Bruto Consolidado",
-                        formatear_moneda(tot_bruto_consolidado),
-                        help="Total real sumando lo que tienes en PDFs y lo que tiene AEAT.",
-                    )
-                    col6.metric(
-                        "Bruto a añadir a declaración",
-                        formatear_moneda(tot_bruto_añadir_aeat),
-                        help="Dinero justificado en PDF que Hacienda no conoce. Corresponde a lo que hay que añadir a la casilla 0029.",
-                    )
-                    col7.metric(
-                        "Ret. Origen Recuperable",
-                        formatear_moneda(tot_ret_recuperable),
-                        help="Calculado automáticamente por tu Base de Datos. Corresponde a la casilla 588.",
-                    )
-
-                    st.markdown("### 🔍 Detalle Dividendo a Dividendo")
-                    cols_visual = [
-                        "Estado",
-                        "Empresa",
-                        "Pais",
-                        "Concepto",
-                        "ISIN",
-                        "Bruto_Movs",
-                        "Neto_Movs",
-                        "Bruto_AEAT",
-                        "Dif_Bruto",
-                        "Ret_Movs",
-                        "Ret_AEAT",
-                        "Dif_Ret",
-                        "Ret_Recup_Movs",
-                    ]
-                    df_visual = df_cruce[cols_visual].copy()
-                    fila_totales = {col: "" for col in df_visual.columns}
-                    fila_totales["Estado"] = "TOTALES"
-                    for col in [
-                        "Bruto_Movs",
-                        "Neto_Movs",
-                        "Bruto_AEAT",
-                        "Dif_Bruto",
-                        "Ret_Movs",
-                        "Ret_AEAT",
-                        "Dif_Ret",
-                        "Ret_Recup_Movs",
-                    ]:
-                        if col in df_visual.columns:
-                            fila_totales[col] = df_visual[col].sum()
-                    df_visual = pd.concat([df_visual, pd.DataFrame([fila_totales])], ignore_index=True)
-
-                    df_mostrar = df_visual.style.format(
-                        {
-                            "Bruto_Movs": "{:.2f} €",
-                            "Neto_Movs": "{:.2f} €",
-                            "Bruto_AEAT": "{:.2f} €",
-                            "Dif_Bruto": "{:.2f} €",
-                            "Ret_Movs": "{:.2f} €",
-                            "Ret_AEAT": "{:.2f} €",
-                            "Dif_Ret": "{:.2f} €",
-                            "Ret_Recup_Movs": "{:.2f} €",
-                        }
-                    ).map(
-                        lambda x: f"color: {'#ff4b4b' if pd.notna(x) and abs(float(x)) > 0.10 else '#21c354'}",
-                        subset=["Dif_Bruto", "Dif_Ret"],
-                    )
-                    st.dataframe(df_mostrar, use_container_width=True, height=600)
-
-                    csv_cruce = df_visual.to_csv(index=False, sep=";").encode("utf-8-sig")
-                    st.download_button(
-                        label="⬇️ Descargar Auditoría (CSV)",
-                        data=csv_cruce,
-                        file_name=f"Auditoria_Movs_vs_AEAT_{ejercicio_auditar}.csv",
-                        mime="text/csv",
-                    )
-            except Exception as e:
-                st.error(f"❌ Error interno al realizar la auditoría: {e}")
-
-
-# ==========================================
-# 🕵️‍♂️ AUDITORÍA INTERNA (ING vs MOVS)
-# ==========================================
-def mostrar_auditoria_interna():
-    st.markdown("## Auditoría Interna (ING)")
-    st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Cruza el Informe Fiscal Anual de ING con la suma de tus PDFs individuales de Dividendos por ISIN.</p>",
-        unsafe_allow_html=True,
-    )
-
-    hoy = datetime.now()
-    anio_fiscal_defecto = hoy.year + 1 if hoy.month == 12 else hoy.year
-    ejercicio_auditar = st.number_input(
-        "📅 ¿Qué Año Fiscal quieres auditar internamente?", min_value=2020, max_value=2050, value=anio_fiscal_defecto
-    )
-    st.markdown("---")
-
-    if st.button("🔍 Iniciar Auditoría Interna", type="primary", use_container_width=True):
-        with st.spinner(f"Cruzando Informe Fiscal vs Movimientos Individuales de {ejercicio_auditar}..."):
-            try:
-                supabase = get_supabase()
-                res_inf = (
-                    supabase.table(Tablas.INFORME_ING)
-                    .select("id, isin, empresa, importe_bruto, retencion_destino, retencion_origen, concepto")
-                    .eq("ejercicio_fiscal", int(ejercicio_auditar))
-                    .execute()
-                )
-                res_movs = (
-                    supabase.table(Tablas.DIVIDENDOS)
-                    .select("id, isin, empresa, bruto_ing, ret_origen_ing, ret_destino_ing, fecha")
-                    .eq("ejercicio_fiscal", int(ejercicio_auditar))
-                    .execute()
-                )
-
-                if not res_inf.data and not res_movs.data:
-                    st.warning(f"🤷‍♂️ No hay datos guardados para el año {ejercicio_auditar}.")
-                else:
-                    inf_list = [
-                        {
-                            "id": row["id"],
-                            "isin": str(row.get("isin", "")).strip().upper(),
-                            "empresa": str(row.get("empresa", "")).strip(),
-                            "bruto": round(float(row.get("importe_bruto", 0)), 2),
-                            "ret_des": round(float(row.get("retencion_destino", 0)), 2),
-                            "ret_ori": round(float(row.get("retencion_origen", 0)), 2),
-                            "comprobado": False,
-                        }
-                        for row in (res_inf.data or [])
-                    ]
-
-                    mov_list = [
-                        {
-                            "id": row["id"],
-                            "isin": str(row.get("isin", "")).strip().upper(),
-                            "fecha": str(row.get("fecha", "")),
-                            "empresa": str(row.get("empresa", "")).strip(),
-                            "bruto": round(float(row.get("bruto_ing", 0)), 2),
-                            "ret_des": round(float(row.get("ret_destino_ing", 0)), 2),
-                            "ret_ori": round(float(row.get("ret_origen_ing", 0)), 2),
-                            "comprobado": False,
-                        }
-                        for row in (res_movs.data or [])
-                    ]
-
-                    resultados = []
-                    for inf in inf_list:
-                        if inf["comprobado"]:
-                            continue
-                        mejor_pareja = next(
-                            (
-                                m
-                                for m in mov_list
-                                if not m["comprobado"]
-                                and isin_coincide(inf["isin"], m["isin"])
-                                and abs(m["bruto"] - inf["bruto"]) <= 0.02
-                            ),
-                            None,
-                        )
-                        if mejor_pareja:
-                            inf["comprobado"], mejor_pareja["comprobado"] = True, True
-                            dif_b = inf["bruto"] - mejor_pareja["bruto"]
-                            dif_r_des = inf["ret_des"] - mejor_pareja["ret_des"]
-                            dif_r_ori = inf["ret_ori"] - mejor_pareja["ret_ori"]
-                            estado = (
-                                "✅ Ok"
-                                if (abs(dif_b) <= 0.05 and abs(dif_r_des) <= 0.05 and abs(dif_r_ori) <= 0.05)
-                                else "⚠️ Descuadre Ret."
-                            )
-                            resultados.append(
-                                {
-                                    "Estado": estado,
-                                    "ISIN": inf["isin"],
-                                    "Empresa": inf["empresa"],
-                                    "Bruto_Inf": inf["bruto"],
-                                    "Bruto_Mov": mejor_pareja["bruto"],
-                                    "Dif_Bruto": dif_b,
-                                    "Ret_Des_Inf": inf["ret_des"],
-                                    "Ret_Des_Mov": mejor_pareja["ret_des"],
-                                    "Dif_Ret_Des": dif_r_des,
-                                    "Ret_Ori_Inf": inf["ret_ori"],
-                                    "Ret_Ori_Mov": mejor_pareja["ret_ori"],
-                                    "Dif_Ret_Ori": dif_r_ori,
-                                }
-                            )
-                        else:
-                            resultados.append(
-                                {
-                                    "Estado": "❌ Falta en Movimientos (PDF)",
-                                    "ISIN": inf["isin"],
-                                    "Empresa": inf["empresa"],
-                                    "Bruto_Inf": inf["bruto"],
-                                    "Bruto_Mov": 0.0,
-                                    "Dif_Bruto": inf["bruto"],
-                                    "Ret_Des_Inf": inf["ret_des"],
-                                    "Ret_Des_Mov": 0.0,
-                                    "Dif_Ret_Des": inf["ret_des"],
-                                    "Ret_Ori_Inf": inf["ret_ori"],
-                                    "Ret_Ori_Mov": 0.0,
-                                    "Dif_Ret_Ori": inf["ret_ori"],
-                                }
-                            )
-
-                    for mov in mov_list:
-                        if not mov["comprobado"]:
-                            resultados.append(
-                                {
-                                    "Estado": "❌ Falta en Informe Fiscal",
-                                    "ISIN": mov["isin"],
-                                    "Empresa": mov["empresa"],
-                                    "Bruto_Inf": 0.0,
-                                    "Bruto_Mov": mov["bruto"],
-                                    "Dif_Bruto": -mov["bruto"],
-                                    "Ret_Des_Inf": 0.0,
-                                    "Ret_Des_Mov": mov["ret_des"],
-                                    "Dif_Ret_Des": -mov["ret_des"],
-                                    "Ret_Ori_Inf": 0.0,
-                                    "Ret_Ori_Mov": mov["ret_ori"],
-                                    "Dif_Ret_Ori": -mov["ret_ori"],
-                                }
-                            )
-
-                    df_cruce = pd.DataFrame(resultados).sort_values(by=["Estado", "Empresa"], ascending=[False, True])
-                    st.subheader("🎯 Resumen de la Auditoría Interna")
-
-                    tot_bruto_inf, tot_bruto_mov = df_cruce["Bruto_Inf"].sum(), df_cruce["Bruto_Mov"].sum()
-                    dif_global_bruto = tot_bruto_inf - tot_bruto_mov
-
-                    tot_ret_des_inf, tot_ret_des_mov = df_cruce["Ret_Des_Inf"].sum(), df_cruce["Ret_Des_Mov"].sum()
-                    dif_global_ret_des = tot_ret_des_inf - tot_ret_des_mov
-
-                    tot_ret_ori_inf, tot_ret_ori_mov = df_cruce["Ret_Ori_Inf"].sum(), df_cruce["Ret_Ori_Mov"].sum()
-                    dif_global_ret_ori = tot_ret_ori_inf - tot_ret_ori_mov
-
-                    st.markdown("##### 💰 Importe Bruto")
-                    c1, c2, c3 = st.columns(3)
-                    c1.metric("Bruto (Informe Fiscal)", formatear_moneda(tot_bruto_inf))
-                    c2.metric("Bruto (Movimientos)", formatear_moneda(tot_bruto_mov))
-                    c3.metric(
-                        "Descuadre Bruto",
-                        f"{dif_global_bruto:,.2f} €",
-                        delta=round(dif_global_bruto, 2),
-                        delta_color="normal" if abs(dif_global_bruto) <= 1 else "inverse",
-                    )
-
-                    st.markdown("##### 🇪🇸 Retención en Destino (España)")
-                    c4, c5, c6 = st.columns(3)
-                    c4.metric("Ret. Destino (Informe Fiscal)", formatear_moneda(tot_ret_des_inf))
-                    c5.metric("Ret. Destino (Movimientos)", formatear_moneda(tot_ret_des_mov))
-                    c6.metric(
-                        "Descuadre Ret. Destino",
-                        f"{dif_global_ret_des:,.2f} €",
-                        delta=round(dif_global_ret_des, 2),
-                        delta_color="normal" if abs(dif_global_ret_des) <= 1 else "inverse",
-                    )
-
-                    st.markdown("##### 🌍 Retención en Origen (Extranjero)")
-                    c7, c8, c9 = st.columns(3)
-                    c7.metric("Ret. Origen (Informe Fiscal)", formatear_moneda(tot_ret_ori_inf))
-                    c8.metric("Ret. Origen (Movimientos)", formatear_moneda(tot_ret_ori_mov))
-                    c9.metric(
-                        "Descuadre Ret. Origen",
-                        f"{dif_global_ret_ori:,.2f} €",
-                        delta=round(dif_global_ret_ori, 2),
-                        delta_color="normal" if abs(dif_global_ret_ori) <= 1 else "inverse",
-                    )
-
-                    st.markdown("### 🔍 Detalle Dividendo a Dividendo")
-                    df_mostrar = df_cruce.style.format(
-                        {
-                            "Bruto_Inf": "{:.2f} €",
-                            "Bruto_Mov": "{:.2f} €",
-                            "Dif_Bruto": "{:.2f} €",
-                            "Ret_Des_Inf": "{:.2f} €",
-                            "Ret_Des_Mov": "{:.2f} €",
-                            "Dif_Ret_Des": "{:.2f} €",
-                            "Ret_Ori_Inf": "{:.2f} €",
-                            "Ret_Ori_Mov": "{:.2f} €",
-                            "Dif_Ret_Ori": "{:.2f} €",
-                        }
-                    ).map(
-                        lambda x: f"color: {'#ff4b4b' if abs(x) > 0.10 else '#21c354'}",
-                        subset=["Dif_Bruto", "Dif_Ret_Des", "Dif_Ret_Ori"],
-                    )
-                    st.dataframe(df_mostrar, use_container_width=True, height=600)
-
-                    csv_cruce = df_cruce.to_csv(index=False, sep=";").encode("utf-8-sig")
-                    st.download_button(
-                        label="⬇️ Descargar Auditoría Interna (CSV)",
-                        data=csv_cruce,
-                        file_name=f"Auditoria_Interna_ING_{ejercicio_auditar}.csv",
-                        mime="text/csv",
-                    )
-            except Exception as e:
-                st.error(f"❌ Error interno al realizar la auditoría: {e}")
-
-
-# ==========================================
-# ⚖️ AUDITORÍA HACIENDA VS ING (CSV)
-# ==========================================
-def mostrar_auditoria_hacienda_ing():
-    st.markdown("## Auditoría Hacienda vs ING (Archivos CSV/Excel)")
-    st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Cruza manualmente tus CSV de ING con el borrador de Hacienda por coincidencia de importes.</p>",
-        unsafe_allow_html=True,
-    )
-
-    ejercicio_fiscal = st.number_input("📅 ¿De qué Año Fiscal es esta auditoría?", min_value=2020, max_value=2050, value=2024)
-
-    col1, col2 = st.columns(2)
-    with col1:
-        st.subheader("1️⃣ Sube tu Excel de ING")
-        archivo_ing = st.file_uploader("Sube el archivo CSV de ING", type=["csv"], key="ing_audit")
-    with col2:
-        st.subheader("2️⃣ Sube los Datos de Hacienda")
-        archivo_aeat = st.file_uploader("Sube el Excel/CSV de la AEAT", type=["csv", "xlsx", "xls"], key="aeat_audit")
-
-    if archivo_ing and archivo_aeat:
+@st.cache_data(ttl=3600, show_spinner=False)
+def _obtener_proximos_dividendos_yahoo(tickers_tuple: tuple):
+    """
+    Consulta en Yahoo Finance los próximos dividendos ya anunciados (sin estimaciones)
+    para cada ticker activo en cartera.
+    """
+    def _normalizar_fecha(valor):
+        """Convierte date, datetime, Timestamp, lista o timestamp Unix a pd.Timestamp sin zona horaria."""
+        if valor is None:
+            return None
+        if isinstance(valor, (list, tuple)):
+            valor = valor[0] if valor else None
+            if valor is None:
+                return None
         try:
-            df_ing = pd.read_csv(archivo_ing, sep=";")
-            if "Fecha Abono" in df_ing.columns:
-                df_ing = df_ing[df_ing["Fecha Abono"] != "TOTALES"]
-
-            df_aeat = (
-                pd.read_csv(archivo_aeat, sep=None, engine="python")
-                if archivo_aeat.name.endswith(".csv")
-                else pd.read_excel(archivo_aeat, engine="openpyxl")
-            )
-
-            col_bruto_aeat = "Importe Íntegro" if "Importe Íntegro" in df_aeat.columns else df_aeat.columns[7]
-            col_ret_aeat = "Retenciones" if "Retenciones" in df_aeat.columns else df_aeat.columns[9]
-            col_nom_aeat = "Nombre Emisor" if "Nombre Emisor" in df_aeat.columns else df_aeat.columns[2]
-
-            st.success("¡Archivos cargados! Cruzando los datos por coincidencia de importes...")
-
-            col_bruto_ing = "Importe Bruto (€)" if "Importe Bruto (€)" in df_ing.columns else "Importe bruto"
-            col_ret_des_ing = "Retención en destino (€)" if "Retención en destino (€)" in df_ing.columns else "Retención en destino"
-            col_ret_ori_ing = "Retención en origen (€)" if "Retención en origen (€)" in df_ing.columns else "Retención en origen"
-            col_emp_ing = "Empresa" if "Empresa" in df_ing.columns else "Valor"
-
-            df_ing["Bruto_Num"] = df_ing[col_bruto_ing].apply(euro_a_numero).round(2)
-            df_ing["Ret_Dest_Num"] = df_ing[col_ret_des_ing].apply(euro_a_numero).round(2)
-            df_ing["Ret_Orig_Num"] = df_ing[col_ret_ori_ing].apply(euro_a_numero).round(2)
-            df_ing = df_ing[df_ing["Bruto_Num"] > 0]
-
-            ing_agrup = (
-                df_ing.groupby("Bruto_Num")
-                .agg(
-                    {
-                        col_emp_ing: lambda x: " + ".join(x.astype(str).unique()),
-                        "Ret_Dest_Num": "sum",
-                        "Ret_Orig_Num": "sum",
-                        "Fecha Abono": "first",
-                    }
-                )
-                .reset_index()
-            )
-            ing_agrup.rename(columns={"Bruto_Num": "Importe Bruto", col_emp_ing: "Empresa(s) en ING"}, inplace=True)
-
-            df_aeat["Bruto_Num"] = df_aeat[col_bruto_aeat].apply(euro_a_numero).round(2)
-            df_aeat["Ret_Num"] = df_aeat[col_ret_aeat].apply(euro_a_numero).round(2)
-            df_aeat = df_aeat[df_aeat["Bruto_Num"] > 0]
-            df_aeat["Nombre Limpio"] = df_aeat[col_nom_aeat].apply(lambda x: str(x).replace("CODIGO:", "ISIN:").strip())
-
-            aeat_agrup = (
-                df_aeat.groupby("Bruto_Num")
-                .agg({"Nombre Limpio": lambda x: " + ".join(x.unique()), "Ret_Num": "sum"})
-                .reset_index()
-            )
-            aeat_agrup.rename(
-                columns={"Bruto_Num": "Importe Bruto", "Nombre Limpio": "Emisor(es) en Hacienda", "Ret_Num": "Retención AEAT"},
-                inplace=True,
-            )
-
-            df_cruce = pd.merge(ing_agrup, aeat_agrup, on="Importe Bruto", how="outer").fillna(0)
-            df_cruce["Empresa(s) en ING"] = df_cruce["Empresa(s) en ING"].replace(0, "❌ No consta en tu ING")
-            df_cruce["Emisor(es) en Hacienda"] = df_cruce["Emisor(es) en Hacienda"].replace(0, "❌ Falta en tu Borrador")
-            df_cruce["Dif. Retención"] = (df_cruce["Ret_Dest_Num"] - df_cruce["Retención AEAT"]).round(2)
-
-            def determinar_estado(row):
-                if row["Empresa(s) en ING"] == "❌ No consta en tu ING":
-                    return "🔴 Añadido por Hacienda"
-                if row["Emisor(es) en Hacienda"] == "❌ Falta en tu Borrador":
-                    return "🔴 Te falta declararlo"
-                if abs(row["Dif. Retención"]) > 0.05:
-                    return "🟡 Falla la Retención"
-                return "🟢 Cuadra Perfecto"
-
-            df_cruce["Estado"] = df_cruce.apply(determinar_estado, axis=1)
-            df_cruce["Importe Bruto (€)"] = df_cruce["Importe Bruto"].apply(formato_numero_tabla)
-            df_cruce["Ret. ING (€)"] = df_cruce["Ret_Dest_Num"].apply(formato_numero_tabla)
-            df_cruce["Ret. AEAT (€)"] = df_cruce["Retención AEAT"].apply(formato_numero_tabla)
-            df_cruce["Diferencia Ret. (€)"] = df_cruce["Dif. Retención"].apply(formato_numero_tabla)
-
-            df_cruce = df_cruce.sort_values(by="Estado", ascending=False)
-            df_final = df_cruce[
-                [
-                    "Importe Bruto (€)",
-                    "Empresa(s) en ING",
-                    "Emisor(es) en Hacienda",
-                    "Ret. ING (€)",
-                    "Ret. AEAT (€)",
-                    "Diferencia Ret. (€)",
-                    "Estado",
-                ]
-            ]
-
-            st.markdown("---")
-            st.subheader("📋 Tabla de Auditoría (Vinculada por Importes)")
-            st.dataframe(
-                df_final.style.map(
-                    lambda x: "background-color: rgba(34, 197, 94, 0.22); color: #86efac;"
-                    if "🟢" in str(x)
-                    else (
-                        "background-color: rgba(239, 68, 68, 0.24); color: #fca5a5;"
-                        if "🔴" in str(x)
-                        else ("background-color: rgba(245, 158, 11, 0.24); color: #fde047;" if "🟡" in str(x) else "")
-                    ),
-                    subset=["Estado"],
-                ),
-                use_container_width=True,
-            )
-
-            st.markdown("---")
-            col_excel, col_db = st.columns(2)
-            with col_excel:
-                csv_audit = df_final.to_csv(index=False, sep=";").encode("utf-8-sig")
-                st.download_button(
-                    label="⬇️ Descargar Excel Auditoría",
-                    data=csv_audit,
-                    file_name=f"auditoria_dividendos_{ejercicio_fiscal}.csv",
-                    mime="text/csv",
-                    use_container_width=True,
-                )
-
-            with col_db:
-                if st.button("☁️ Guardar en MovimientosDividendos (DB)", type="primary", use_container_width=True):
-                    with st.spinner("Comprobando duplicados y guardando en Supabase..."):
-                        try:
-                            supabase = get_supabase()
-                            res_db = (
-                                supabase.table(Tablas.DIVIDENDOS)
-                                .select("ejercicio_fiscal, bruto_ing")
-                                .eq("ejercicio_fiscal", ejercicio_fiscal)
-                                .execute()
-                            )
-                            db_existentes = {
-                                f"{r.get('ejercicio_fiscal')}_{round(float(r.get('bruto_ing', 0)), 2)}"
-                                for r in (res_db.data or [])
-                            }
-
-                            registros_a_subir = []
-                            for _, row in df_cruce.iterrows():
-                                bruto = round(float(row["Importe Bruto"]), 2)
-                                if f"{ejercicio_fiscal}_{bruto}" not in db_existentes:
-                                    fecha_sql = None
-                                    try:
-                                        fecha_str = str(row.get("Fecha Abono", ""))
-                                        if "/" in fecha_str:
-                                            fecha_sql = datetime.strptime(fecha_str, "%d/%m/%Y").strftime("%Y-%m-%d")
-                                    except Exception:
-                                        pass
-
-                                    empresa_final = (
-                                        row["Emisor(es) en Hacienda"]
-                                        if "❌" in row["Empresa(s) en ING"]
-                                        else row["Empresa(s) en ING"]
-                                    )
-                                    registros_a_subir.append(
-                                        {
-                                            "fecha": fecha_sql,
-                                            "empresa": empresa_final[:250],
-                                            "bruto_ing": bruto,
-                                            "ret_origen_ing": round(float(row.get("Ret_Orig_Num", 0)), 2),
-                                            "ret_destino_ing": round(float(row.get("Ret_Dest_Num", 0)), 2),
-                                            "bruto_aeat": bruto,
-                                            "ret_aeat": round(float(row.get("Retención AEAT", 0)), 2),
-                                            "diferencia": round(float(row.get("Dif. Retención", 0)), 2),
-                                            "estado": str(row["Estado"]),
-                                            "ejercicio_fiscal": int(ejercicio_fiscal),
-                                        }
-                                    )
-
-                            if registros_a_subir:
-                                supabase.table(Tablas.DIVIDENDOS).insert(registros_a_subir).execute()
-                                st.success(
-                                    f"✅ ¡Se han guardado {len(registros_a_subir)} dividendos auditados de {ejercicio_fiscal}!"
-                                )
-                                st.balloons()
-                            else:
-                                st.info(f"ℹ️ Todos los dividendos de {ejercicio_fiscal} ya estaban registrados.")
-                        except Exception as e:
-                            st.error(f"❌ Error al conectar o guardar: {e}")
-        except Exception as e:
-            st.error(f"❌ Error al procesar los archivos. Detalles: {e}")
-
-
-# ==========================================
-# 📉 CALCULADORA DE PLUSVALÍAS
-# ==========================================
-def mostrar_calculadora_plusvalias():
-    st.markdown("## Calculadora de Plusvalías (Hacienda)")
-    st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Sube exactamente 2 PDFs: el justificante de Compra y el de Venta. El sistema calculará el resultado neto a declarar.</p>",
-        unsafe_allow_html=True,
-    )
-
-    archivos_cv = st.file_uploader("Sube tus 2 PDFs (Compra y Venta) aquí", type=["pdf"], accept_multiple_files=True, key="cv")
-
-    if archivos_cv:
-        if len(archivos_cv) != 2:
-            st.warning("⚠️ Por favor, sube exactamente 2 archivos (uno de compra y uno de venta).")
-        else:
-            operaciones = []
-            for archivo in archivos_cv:
-                try:
-                    with pdfplumber.open(archivo) as pdf:
-                        texto_limpio = re.sub(
-                            r"\s+",
-                            " ",
-                            (pdf.pages[0].extract_text(layout=True) or "") + " " + (pdf.pages[0].extract_text() or ""),
-                        )
-                        tipo_op, importe_total, titulos = "Desconocido", "0,00", "0"
-                        match_tipo = re.search(r"\b(Compra|Venta)\b\s+(?=\d)", texto_limpio, re.IGNORECASE)
-                        if match_tipo:
-                            tipo_op = match_tipo.group(1).capitalize()
-                            idx = match_tipo.end()
-                            zona_cruda = texto_limpio[idx : idx + 300]
-                            zona_numeros = re.split(
-                                r"(?:ES\d{10}|\b\d{2}/\d{2}/\d{4}\b|Cuenta|Detalle|Limitada)",
-                                zona_cruda,
-                                flags=re.IGNORECASE,
-                            )[0]
-                            importes = re.findall(r"\d{1,3}(?:\.\d{3})*,\d{2}", zona_numeros)
-                            if len(importes) >= 2:
-                                precio_ud = euro_a_numero(importes[0])
-                                efectivo = euro_a_numero(importes[1])
-                                importe_total = importes[-1]
-                                if precio_ud > 0:
-                                    titulos = str(int(round(efectivo / precio_ud)))
-
-                        isins = re.findall(r"\b[A-Z]{2}[A-Z0-9]{10}\b", texto_limpio)
-                        isin = next((i for i in isins if "XXX" not in i), "Desconocido")
-                        fechas = re.findall(r"\b\d{2}/\d{2}/\d{4}\b", texto_limpio)
-                        fecha = fechas[0] if fechas else "Desconocida"
-
-                        operaciones.append(
-                            {
-                                "Tipo": tipo_op,
-                                "ISIN": isin,
-                                "Fecha": fecha,
-                                "Títulos": titulos,
-                                "Importe Total": importe_total,
-                            }
-                        )
-                except Exception as e:
-                    st.error(f"Error procesando {archivo.name}: {e}")
-
-            compra = next((op for op in operaciones if op["Tipo"] == "Compra"), None)
-            venta = next((op for op in operaciones if op["Tipo"] == "Venta"), None)
-
-            if compra and venta:
-                val_adquisicion = euro_a_numero(compra["Importe Total"])
-                val_transmision = euro_a_numero(venta["Importe Total"])
-                plusvalia = val_transmision - val_adquisicion
-
-                st.markdown("---")
-                st.subheader(f"📊 Resultado Fiscal: Acciones de {compra['ISIN']}")
-
-                col1, col2, col3 = st.columns(3)
-                with col1:
-                    st.info(
-                        f"**🛒 COMPRA (Valor Adquisición - Casilla 333)**\n\nFecha: {compra['Fecha']}\n\nTítulos: **{compra['Títulos']}**\n\n**Total: {formatear_moneda(val_adquisicion)}**"
-                    )
-                with col2:
-                    st.success(
-                        f"**💰 VENTA (Valor Transmisión - Casillas 311/331)**\n\nFecha: {venta['Fecha']}\n\nTítulos: **{venta['Títulos']}**\n\n**Total: {formatear_moneda(val_transmision)}**"
-                    )
-                with col3:
-                    if plusvalia > 0:
-                        st.success(
-                            f"**📈 GANANCIA (Plusvalía)**\n\nA declarar en Hacienda:\n\n## + {formatear_moneda(plusvalia)}"
-                        )
-                    else:
-                        st.error(
-                            f"**📉 PÉRDIDA (Minusvalía)**\n\nA compensar en Hacienda:\n\n## {formatear_moneda(plusvalia)}"
-                        )
-
-                st.markdown("---")
-                st.markdown(
-                    "💡 **Tip Fiscal:** Copia directamente el **Valor de Adquisición** y el **Valor de Transmisión** en *Transmisión de acciones negociadas* de Renta Web. Las comisiones de ING ya están sumadas en la compra y restadas en la venta."
-                )
+            if isinstance(valor, (int, float)):
+                # Evitar valores 0 o negativos
+                if valor <= 0:
+                    return None
+                ts = pd.to_datetime(valor, unit="s", errors="coerce")
             else:
-                st.error(f"❌ Faltan datos. Operaciones detectadas:\n{operaciones}")
+                ts = pd.to_datetime(valor, errors="coerce")
+            if ts is None or pd.isna(ts):
+                return None
+            if getattr(ts, "tzinfo", None) is not None:
+                ts = ts.tz_localize(None)
+            return ts.normalize()
+        except Exception:
+            return None
 
+    hoy = pd.Timestamp.now().normalize()
+    anunciados = []
+    debug_rows = []
 
-# ==========================================
-# 💸 ASISTENTE DE RENTA WEB (DESDE DB)
-# ==========================================
-def mostrar_asistente_renta():
-    st.markdown("## Asistente Fiscal: Casillas de la Renta")
-    st.markdown(
-        "<p style='color: #8FA3C2; margin-top:-10px;'>Calcula los importes de las casillas 029 y 588 directamente desde tu tabla de dividendos en Supabase.</p>",
-        unsafe_allow_html=True,
-    )
+    for tk_raw in tickers_tuple:
+        tk = str(tk_raw or "").strip()
+        if not tk or tk == "—":
+            continue
+        try:
+            t = yf.Ticker(tk)
+            info = {}
+            cal = {}
+            err_msg = ""
+            try:
+                info = t.info or {}
+            except Exception as e_i:
+                info = {}
+                err_msg = f"info: {e_i}"
+            try:
+                cal = t.calendar or {}
+            except Exception as e_c:
+                cal = {}
+                err_msg = f"{err_msg} | cal: {e_c}".strip(" |")
 
-    hoy = datetime.now()
-    anio_fiscal_defecto = hoy.year + 1 if hoy.month == 12 else hoy.year
-    ejercicio_fiscal = st.number_input(
-        "📅 Ejercicio fiscal",
-        min_value=2020,
-        max_value=2050,
-        value=anio_fiscal_defecto,
-        key="renta_ejercicio_fiscal",
-    )
+            ex_date = None
+            pay_date = None
+            cal_keys = list(cal.keys()) if isinstance(cal, dict) else str(type(cal))
 
-    try:
-        supabase = get_supabase()
-        res = (
-            supabase.table(Tablas.DIVIDENDOS)
-            .select("fecha, empresa, isin, pais, concepto, bruto_ing, ret_origen_ing, ret_destino_ing, Recupera_ret_origen")
-            .eq("ejercicio_fiscal", int(ejercicio_fiscal))
-            .order("fecha", desc=False)
-            .execute()
-        )
-        filas = res.data or []
-        if not filas:
-            res = (
-                supabase.table(Tablas.DIVIDENDOS)
-                .select("fecha, empresa, isin, pais, concepto, bruto_ing, ret_origen_ing, ret_destino_ing, Recupera_ret_origen")
-                .eq("ejercicio_fiscal", str(int(ejercicio_fiscal)))
-                .order("fecha", desc=False)
-                .execute()
+            # 1) Desde ticker.calendar (soportando dict con claves en mayúsculas/minúsculas o listas)
+            if isinstance(cal, dict):
+                ex_date = _normalizar_fecha(cal.get("Ex-Dividend Date") or cal.get("exDividendDate"))
+                pay_date = _normalizar_fecha(cal.get("Dividend Date") or cal.get("dividendDate"))
+
+            # 2) Fallback desde ticker.info (timestamps Unix)
+            if ex_date is None and info.get("exDividendDate"):
+                ex_date = _normalizar_fecha(info.get("exDividendDate"))
+            if pay_date is None and info.get("dividendDate"):
+                pay_date = _normalizar_fecha(info.get("dividendDate"))
+
+            # Elegimos la fecha futura disponible (priorizando fecha de pago)
+            fecha_ref = None
+            if pay_date is not None and pay_date >= hoy:
+                fecha_ref = pay_date
+            elif ex_date is not None and ex_date >= hoy:
+                fecha_ref = ex_date
+
+            debug_rows.append(
+                {
+                    "Ticker": tk,
+                    "Hoy (Servidor)": hoy.strftime("%Y-%m-%d"),
+                    "Pay Date": pay_date.strftime("%Y-%m-%d") if pay_date is not None else "None",
+                    "Ex-Div Date": ex_date.strftime("%Y-%m-%d") if ex_date is not None else "None",
+                    "Cal Keys": str(cal_keys),
+                    "Info exDiv": str(info.get("exDividendDate")),
+                    "Info divDate": str(info.get("dividendDate")),
+                    "¿Futuro?": "SÍ" if fecha_ref is not None else "NO",
+                    "Error": err_msg,
+                }
             )
-            filas = res.data or []
-    except Exception as e:
-        st.error(f"❌ Error al conectar con Supabase: {e}")
+
+            if fecha_ref is None:
+                continue
+
+            # Importe del último dividendo anunciado por acción (si está disponible)
+            div_por_accion = float(info.get("lastDividendValue") or 0.0)
+            moneda = str(info.get("currency") or "").strip()
+            if moneda in ("GBp", "GBX"):
+                div_por_accion = div_por_accion / 100.0
+                moneda = "GBP"
+            else:
+                moneda = moneda.upper()
+
+            anunciados.append(
+                {
+                    "Ticker": tk,
+                    "Fecha Pago": pay_date,
+                    "Fecha Ex-Div": ex_date,
+                    "Fecha Ref": fecha_ref,
+                    "Div/Acción": div_por_accion,
+                    "Moneda": moneda,
+                }
+            )
+        except Exception as e:
+            debug_rows.append(
+                {
+                    "Ticker": tk,
+                    "Hoy (Servidor)": hoy.strftime("%Y-%m-%d"),
+                    "Pay Date": "ERROR",
+                    "Ex-Div Date": "ERROR",
+                    "Cal Keys": "—",
+                    "Info exDiv": "—",
+                    "Info divDate": "—",
+                    "¿Futuro?": "NO",
+                    "Error": str(e),
+                }
+            )
+            continue
+
+    return anunciados, debug_rows
+
+
+def _mostrar_calendario_dividendos(df_pos: pd.DataFrame, fx_map: dict):
+    """Muestra un calendario con los próximos dividendos ya anunciados oficialmente en Yahoo Finance."""
+    st.markdown("### 📆 Próximos Dividendos Anunciados")
+    st.caption(
+        "Solo dividendos **ya anunciados** con fecha futura en Yahoo Finance (sin proyecciones ni histórico). "
+        "El mes mostrado usa la **fecha de pago** (o la fecha ex-dividendo si aún no se ha publicado la de pago)."
+    )
+
+    if df_pos is None or df_pos.empty:
+        st.info("No hay posiciones activas en cartera.")
         return
+
+    tickers = tuple(sorted({str(t).strip() for t in df_pos["Ticker"].dropna().unique() if str(t).strip() and str(t).strip() != "—"}))
+    with st.spinner("Consultando próximos dividendos anunciados en Yahoo Finance..."):
+        anunciados, debug_rows = _obtener_proximos_dividendos_yahoo(tickers)
+
+    if not anunciados:
+        st.info("Ninguna de tus empresas tiene todavía un dividendo futuro anunciado en Yahoo Finance.")
+        with st.expander("🔍 Debug: ver respuesta cruda de Yahoo Finance"):
+            st.caption(f"Fecha de referencia (`hoy`): **{pd.Timestamp.now().normalize().strftime('%Y-%m-%d')}**")
+            if debug_rows:
+                st.dataframe(pd.DataFrame(debug_rows), use_container_width=True, hide_index=True)
+            else:
+                st.write("No se consultó ningún ticker.")
+        return
+
+    mapa_pos = {}
+    for _, r in df_pos.iterrows():
+        tk = str(r.get("Ticker") or "").strip()
+        if tk and tk != "—":
+            mapa_pos[tk] = {
+                "Empresa": str(r.get("Empresa") or tk),
+                "Títulos": float(r.get("Títulos") or 0.0),
+                "Divisa": str(r.get("Divisa") or "EUR").upper(),
+            }
+
+    filas = []
+    for item in anunciados:
+        info_p = mapa_pos.get(item["Ticker"])
+        if not info_p:
+            continue
+        mon = item["Moneda"] or info_p["Divisa"]
+        tasa = float(fx_map.get(mon, 1.0))
+        importe_bruto_eur = item["Div/Acción"] * info_p["Títulos"] * tasa if item["Div/Acción"] > 0 else 0.0
+        f_ref = item["Fecha Ref"]
+        filas.append(
+            {
+                "Empresa": info_p["Empresa"],
+                "Ticker": item["Ticker"],
+                "Año": int(f_ref.year),
+                "Mes": int(f_ref.month),
+                "Día": int(f_ref.day),
+                "Fecha Ref": f_ref,
+                "Fecha Pago": item["Fecha Pago"].strftime("%d/%m/%Y") if item["Fecha Pago"] is not None else "—",
+                "Fecha Ex-Div": item["Fecha Ex-Div"].strftime("%d/%m/%Y") if item["Fecha Ex-Div"] is not None else "—",
+                "Títulos": info_p["Títulos"],
+                "Div/Acción (Orig.)": item["Div/Acción"],
+                "Divisa": mon,
+                "Importe Bruto (€)": round(importe_bruto_eur, 2),
+            }
+        )
 
     if not filas:
-        st.info(f"ℹ️ No hay dividendos registrados en `{Tablas.DIVIDENDOS}` para el ejercicio **{ejercicio_fiscal}**.")
-        try:
-            res_anios = supabase.table(Tablas.DIVIDENDOS).select("ejercicio_fiscal").execute()
-            anios_disp = sorted({str(r.get("ejercicio_fiscal")) for r in (res_anios.data or []) if r.get("ejercicio_fiscal") is not None}, reverse=True)
-            if anios_disp:
-                st.caption(f"💡 Años con datos en `{Tablas.DIVIDENDOS}`: **{', '.join(anios_disp)}**")
-            else:
-                st.caption(f"⚠️ La tabla `{Tablas.DIVIDENDOS}` no tiene ningún registro todavía.")
-        except Exception:
-            pass
+        st.info("No se encontraron dividendos futuros para las posiciones activas.")
         return
 
-    df_fiscal = pd.DataFrame(filas)
-    for col in ["bruto_ing", "ret_origen_ing", "ret_destino_ing"]:
-        df_fiscal[col] = pd.to_numeric(df_fiscal.get(col, 0.0), errors="coerce").fillna(0.0)
+    df_prox = pd.DataFrame(filas).sort_values("Fecha Ref").reset_index(drop=True)
+    anios_meses = sorted(df_prox[["Año", "Mes"]].drop_duplicates().itertuples(index=False, name=None))
 
-    tiene_col_recup = "Recupera_ret_origen" in df_fiscal.columns
-    if tiene_col_recup:
-        df_fiscal["Recupera_ret_origen"] = pd.to_numeric(df_fiscal["Recupera_ret_origen"], errors="coerce")
-
-    pais_norm = df_fiscal.get("pais", pd.Series([""] * len(df_fiscal))).fillna("").astype(str).str.strip().str.upper()
-    es_extranjero = (df_fiscal["ret_origen_ing"] > 0) | (~pais_norm.isin(["", "ESPAÑA", "ES"]))
-
-    def _deduccion_fila(row, idx):
-        ret_ori = float(row["ret_origen_ing"])
-        bruto = float(row["bruto_ing"])
-        if not es_extranjero.iloc[idx] or ret_ori <= 0:
-            return 0.0
-        if tiene_col_recup and pd.notna(row.get("Recupera_ret_origen")):
-            return max(0.0, float(row["Recupera_ret_origen"]))
-        return min(ret_ori, bruto * 0.15)
-
-    df_fiscal["Es_Extranjero"] = es_extranjero.map({True: "Sí", False: "No"})
-    df_fiscal["Deduccion_588"] = [_deduccion_fila(row, i) for i, (_, row) in enumerate(df_fiscal.iterrows())]
-
-    total_bruto = float(df_fiscal["bruto_ing"].sum())
-    total_ret_espana = float(df_fiscal["ret_destino_ing"].sum())
-    total_deduccion_588 = float(df_fiscal["Deduccion_588"].sum())
-    total_bruto_extranjero = float(df_fiscal.loc[es_extranjero, "bruto_ing"].sum())
-
-    st.success(f"¡Cálculo completado con {len(df_fiscal)} dividendos del ejercicio {ejercicio_fiscal}!")
-    col_f1, col_f2 = st.columns(2)
-    with col_f1:
-        with st.container(border=True):
-            st.subheader("📝 Casilla 029")
-            st.caption("Rendimientos del capital mobiliario")
-            st.metric("Ingresos íntegros (Bruto total)", f"{formato_numero_tabla(total_bruto)} €")
-            st.metric("Retenciones (Pagado en España)", f"{formato_numero_tabla(total_ret_espana)} €")
-
-    with col_f2:
-        with st.container(border=True):
-            st.subheader("🌍 Casilla 588")
-            st.caption("Deducción por doble imposición internacional")
-            st.metric("Importe para deducir", f"{formato_numero_tabla(total_deduccion_588)} €")
-            st.caption(f"Calculado sobre un bruto extranjero de {formato_numero_tabla(total_bruto_extranjero)} €")
-
+    total_prox = float(df_prox["Importe Bruto (€)"].sum())
+    st.markdown(f"**Total anunciado próximo:** {formatear_moneda(total_prox)} · **{len(df_prox)}** pago(s) confirmado(s)")
     st.markdown("---")
-    st.subheader(f"📋 Tabla de datos base (Ejercicio {ejercicio_fiscal})")
 
-    filtro_ambito = st.radio(
-        "Filtrar vista:",
-        ["Todos", "Solo Extranjero (Casilla 588)", "Solo España"],
-        horizontal=True,
-        key="renta_filtro_ambito",
-    )
+    # Tarjetas agrupadas por Mes/Año futuro anunciado
+    for i in range(0, len(anios_meses), 3):
+        cols = st.columns(3)
+        for j in range(3):
+            if i + j >= len(anios_meses):
+                break
+            anio_m, mes_m = anios_meses[i + j]
+            df_m = df_prox[(df_prox["Año"] == anio_m) & (df_prox["Mes"] == mes_m)].sort_values("Día")
+            tot_m = float(df_m["Importe Bruto (€)"].sum())
+            with cols[j]:
+                with st.container(border=True):
+                    st.markdown(f"**{MESES_NOMBRES[mes_m - 1]} {anio_m}**")
+                    st.markdown(
+                        f"<span style='color:#00D4AA; font-size:1.08em; font-weight:700;'>{formatear_moneda(tot_m)}</span>",
+                        unsafe_allow_html=True,
+                    )
+                    lineas = []
+                    for _, r in df_m.iterrows():
+                        imp_txt = formatear_moneda(float(r["Importe Bruto (€)"])) if r["Importe Bruto (€)"] > 0 else "Importe pend."
+                        lineas.append(f"`{int(r['Día']):02d}` · **{r['Empresa']}** ({imp_txt})")
+                    st.markdown("<br>".join(lineas), unsafe_allow_html=True)
 
-    df_vista = df_fiscal.copy()
-    if filtro_ambito.startswith("Solo Extranjero"):
-        df_vista = df_vista[df_vista["Es_Extranjero"] == "Sí"].copy()
-    elif filtro_ambito == "Solo España":
-        df_vista = df_vista[df_vista["Es_Extranjero"] == "No"].copy()
-
-    cols_vista = [
-        c
-        for c in [
-            "fecha",
-            "empresa",
-            "isin",
-            "pais",
-            "Es_Extranjero",
-            "bruto_ing",
-            "ret_origen_ing",
-            "ret_destino_ing",
-            "Deduccion_588",
-        ]
-        if c in df_vista.columns
-    ]
-    df_vista = df_vista[cols_vista].rename(
-        columns={
-            "fecha": "Fecha",
-            "empresa": "Empresa",
-            "isin": "ISIN",
-            "pais": "País",
-            "Es_Extranjero": "Extranjero",
-            "bruto_ing": "Bruto (€)",
-            "ret_origen_ing": "Ret. Origen (€)",
-            "ret_destino_ing": "Ret. España (€)",
-            "Deduccion_588": "Deducción 588 (€)",
-        }
-    )
-
-    cols_num = ["Bruto (€)", "Ret. Origen (€)", "Ret. España (€)", "Deducción 588 (€)"]
-    fila_total = {c: "" for c in df_vista.columns}
-    fila_total["Fecha"] = "TOTALES"
-    for c in cols_num:
-        if c in df_vista.columns:
-            fila_total[c] = round(float(df_vista[c].sum()), 2)
-
-    df_vista_final = pd.concat([df_vista, pd.DataFrame([fila_total])], ignore_index=True)
-
+    st.markdown("##### 📋 Detalle de próximos dividendos anunciados")
+    df_ver = df_prox[["Fecha Pago", "Fecha Ex-Div", "Empresa", "Ticker", "Títulos", "Div/Acción (Orig.)", "Divisa", "Importe Bruto (€)"]]
     st.dataframe(
-        df_vista_final.style.format({c: "{:,.2f} €" for c in cols_num if c in df_vista_final.columns}),
+        df_ver.style.format(
+            {
+                "Títulos": "{:,.2f}",
+                "Div/Acción (Orig.)": "{:,.4f}",
+                "Importe Bruto (€)": "{:,.2f} €",
+            }
+        ),
         use_container_width=True,
         hide_index=True,
-        height=460,
     )
 
-    csv_renta = df_vista_final.to_csv(index=False, sep=";").encode("utf-8-sig")
-    st.download_button(
-        label="⬇️ Descargar datos fiscales (CSV)",
-        data=csv_renta,
-        file_name=f"Asistente_Renta_{ejercicio_fiscal}.csv",
-        mime="text/csv",
-    )
 
-    with st.expander("💡 ¿Cómo rellenar esto en Renta Web?"):
+def _color_positivo_negativo(val):
+    """Aplica color verde a valores positivos y rojo a negativos en tablas pandas Styler."""
+    try:
+        n = float(val)
+        if n > 0.005:
+            return "color: #4ade80; font-weight: 600;"
+        if n < -0.005:
+            return "color: #f87171; font-weight: 600;"
+    except Exception:
+        pass
+    return ""
+
+
+def mostrar_cartera():
+    """Vista principal de Mi Cartera con KPIs, posiciones activas, evolución, distribución, lotes, ventas y dividendos."""
+    col_tit, col_btn = st.columns([4, 1])
+    with col_tit:
+        st.markdown("## Mi Cartera")
         st.markdown(
-            f"""
-            1. **En la Casilla 029:** Suma el importe de **{formato_numero_tabla(total_bruto)} €** en la columna de ingresos.
-            2. **En la misma Casilla 029:** En el apartado de retenciones, asegúrate de que figuren los **{formato_numero_tabla(total_ret_espana)} €**.
-            3. **En la Casilla 588:** Busca 'Doble Imposición Internacional'. En 'Rentas incluidas en la base del ahorro' pon el bruto extranjero ({formatear_moneda(total_bruto_extranjero)}) y en 'Impuesto pagado en el extranjero' pon **{formato_numero_tabla(total_deduccion_588)} €**.
-            """
+            "<p style='color: #8FA3C2; margin-top:-10px;'>Seguimiento en tiempo real con cálculo FIFO, scrips liberados y operaciones corporativas.</p>",
+            unsafe_allow_html=True,
         )
+    with col_btn:
+        st.markdown("<br>", unsafe_allow_html=True)
+        if st.button("🔄 Actualizar precios", use_container_width=True):
+            obtener_cotizaciones_y_divisas.clear()
+            obtener_metricas_dividendos_5y.clear()
+            st.rerun()
+
+    with st.spinner("Calculando cartera y descargando cotizaciones en vivo..."):
+        df_pos, df_lotes, df_ventas, meta = calcular_cartera_completa(cargar_cotizaciones=True)
+
+    if meta.get("hora_precios"):
+        st.caption(f"Precios actualizados a las **{meta['hora_precios']}** (caché 15 min).")
+
+    for aviso in meta.get("avisos", []):
+        st.warning(f"⚠️ {aviso}")
+
+    if meta.get("sin_ticker"):
+        with st.expander(f"ℹ️ {len(meta['sin_ticker'])} empresa(s) sin Ticker Yahoo configurado"):
+            st.write(", ".join(meta["sin_ticker"]))
+
+    if df_pos.empty:
+        invertido_total = 0.0
+        valor_total = 0.0
+        plusvalia_latente = 0.0
+        plusvalia_lat_pct = 0.0
+        divs_netos_activas = 0.0
+        rent_total_eur = 0.0
+        rent_total_pct = 0.0
+        hoy_eur = 0.0
+        hoy_pct = 0.0
+    else:
+        invertido_total = float(df_pos["Invertido (€)"].sum())
+        valor_total = float(df_pos["Valor Actual (€)"].sum())
+        plusvalia_latente = valor_total - invertido_total
+        plusvalia_lat_pct = (plusvalia_latente / invertido_total * 100.0) if invertido_total > 0 else 0.0
+        divs_netos_activas = float(df_pos["Div. Netos (€)"].sum())
+        rent_total_eur = plusvalia_latente + divs_netos_activas
+        rent_total_pct = (rent_total_eur / invertido_total * 100.0) if invertido_total > 0 else 0.0
+        hoy_eur = float(df_pos["Hoy (€)"].sum())
+        valor_ayer = valor_total - hoy_eur
+        hoy_pct = (hoy_eur / valor_ayer * 100.0) if valor_ayer > 0 else 0.0
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric(
+        "Valor Total Cartera",
+        formatear_moneda(valor_total),
+        delta=f"Hoy: {formatear_moneda(hoy_eur)} ({hoy_pct:+.2f}%)".replace(".", ","),
+    )
+    k2.metric(
+        "Capital Invertido",
+        formatear_moneda(invertido_total),
+        delta=f"{len(df_pos)} empresas activas",
+        delta_color="off",
+    )
+    k3.metric(
+        "Plusvalía Latente",
+        formatear_moneda(plusvalia_latente),
+        delta=f"{plusvalia_lat_pct:+.2f}%".replace(".", ","),
+    )
+    k4.metric(
+        "Rentabilidad Total (con Divs)",
+        formatear_moneda(rent_total_eur),
+        delta=f"{rent_total_pct:+.2f}% (Divs: {formatear_moneda(divs_netos_activas)})",
+    )
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # ==========================================
+    # 📑 PESTAÑAS DE MI CARTERA
+    # ==========================================
+    tab_pos, tab_evo, tab_dist, tab_lotes, tab_ventas, tab_divs, tab_cal = st.tabs(
+        [
+            "📊 Posiciones Activas",
+            "📈 Evolución Temporal",
+            "🥧 Distribución por Peso Real",
+            "🔍 Lotes FIFO (Auditoría)",
+            "💰 Ventas Realizadas",
+            "📅 Dividendos Mensuales",
+            "📆 Calendario",
+        ]
+    )
+
+    # -------------------------------------------------------------
+    # TAB 1: POSICIONES ACTIVAS
+    # -------------------------------------------------------------
+    with tab_pos:
+        if df_pos.empty:
+            st.info("No tienes posiciones abiertas actualmente.")
+        else:
+            f1, f2, f3 = st.columns([2, 1, 1])
+            busqueda = f1.text_input("🔍 Buscar empresa, ISIN o ticker...", placeholder="Ej. Iberdrola, PEP, ES01...")
+            sectores_disp = ["Todos"] + sorted(df_pos["Sector"].dropna().unique().tolist())
+            paises_disp = ["Todos"] + sorted(df_pos["País"].dropna().unique().tolist())
+            filtro_sector = f2.selectbox("Sector", sectores_disp)
+            filtro_pais = f3.selectbox("País", paises_disp)
+
+            df_ver = df_pos.copy()
+            if busqueda:
+                q = busqueda.strip().lower()
+                df_ver = df_ver[
+                    df_ver["Empresa"].str.lower().str.contains(q, na=False)
+                    | df_ver["ISIN"].str.lower().str.contains(q, na=False)
+                    | df_ver["Ticker"].str.lower().str.contains(q, na=False)
+                ]
+            if filtro_sector != "Todos":
+                df_ver = df_ver[df_ver["Sector"] == filtro_sector]
+            if filtro_pais != "Todos":
+                df_ver = df_ver[df_ver["País"] == filtro_pais]
+
+            cols_tabla = [
+                "Empresa",
+                "Ticker",
+                "Títulos",
+                "Precio Medio (€)",
+                "Precio Actual (€)",
+                "Invertido (€)",
+                "Valor Actual (€)",
+                "Plusvalía (€)",
+                "Plusvalía (%)",
+                "Hoy (%)",
+                "Peso (%)",
+                "Div. Netos (€)",
+                "Rent. Total (€)",
+                "YoC 12m (%)",
+            ]
+            df_tabla = df_ver[cols_tabla].copy()
+
+            estilo = (
+                df_tabla.style.format(
+                    {
+                        "Títulos": "{:,.2f}",
+                        "Precio Medio (€)": "{:,.2f} €",
+                        "Precio Actual (€)": "{:,.2f} €",
+                        "Invertido (€)": "{:,.2f} €",
+                        "Valor Actual (€)": "{:,.2f} €",
+                        "Plusvalía (€)": "{:+,.2f} €",
+                        "Plusvalía (%)": "{:+.2f}%",
+                        "Hoy (%)": "{:+.2f}%",
+                        "Peso (%)": "{:.2f}%",
+                        "Div. Netos (€)": "{:,.2f} €",
+                        "Rent. Total (€)": "{:+,.2f} €",
+                        "YoC 12m (%)": "{:.2f}%",
+                    }
+                )
+                .map(
+                    _color_positivo_negativo,
+                    subset=["Plusvalía (€)", "Plusvalía (%)", "Hoy (%)", "Rent. Total (€)"],
+                )
+            )
+            st.dataframe(estilo, use_container_width=True, hide_index=True, height=560)
+
+            csv_cartera = df_ver.to_csv(index=False, sep=";").encode("utf-8-sig")
+            st.download_button(
+                label="⬇️ Descargar Cartera Actual (CSV)",
+                data=csv_cartera,
+                file_name="Mi_Cartera_Actual.csv",
+                mime="text/csv",
+            )
+
+    # -------------------------------------------------------------
+    # TAB 2: EVOLUCIÓN TEMPORAL (VALOR, SIMPLE, NO REALIZADA, TWR)
+    # -------------------------------------------------------------
+    with tab_evo:
+        mostrar_evolucion_temporal()
+
+    # -------------------------------------------------------------
+    # TAB 3: DISTRIBUCIÓN POR PESO REAL EN €
+    # -------------------------------------------------------------
+    with tab_dist:
+        if df_pos.empty:
+            st.info("No hay posiciones activas para graficar.")
+        else:
+            modo_dist = st.radio(
+                "Calcular distribución por:",
+                ["Valor Actual (€)", "Capital Invertido (€)"],
+                horizontal=True,
+                key="dist_modo_calculo",
+            )
+            col_metrica = "Valor Actual (€)" if modo_dist == "Valor Actual (€)" else "Invertido (€)"
+            etiqueta_modo = "Peso Real" if modo_dist == "Valor Actual (€)" else "Peso Invertido"
+
+            with st.container(border=True):
+                st.subheader(f"Top 15 Empresas en Cartera ({etiqueta_modo})")
+                tot_top15 = df_pos[col_metrica].sum()
+                df_top15 = (
+                    df_pos.sort_values(col_metrica, ascending=False)
+                    .head(15)[["Empresa", col_metrica]]
+                    .copy()
+                )
+                df_top15["Peso (%)"] = (
+                    (df_top15[col_metrica] / tot_top15 * 100).round(2) if tot_top15 > 0 else 0.0
+                )
+                st.vega_lite_chart(
+                    df_top15,
+                    {
+                        "background": "transparent",
+                        "height": 310,
+                        "mark": {
+                            "type": "bar",
+                            "cornerRadiusTopLeft": 6,
+                            "cornerRadiusTopRight": 6,
+                            "color": "#00D4AA",
+                            "tooltip": True,
+                        },
+                        "encoding": {
+                            "x": {
+                                "field": "Empresa",
+                                "type": "nominal",
+                                "sort": "-y",
+                                "axis": {
+                                    "labelColor": "#CBD5E1",
+                                    "domainColor": "#1A315B",
+                                    "tickColor": "#1A315B",
+                                    "title": None,
+                                    "labelAngle": -25,
+                                },
+                            },
+                            "y": {
+                                "field": col_metrica,
+                                "type": "quantitative",
+                                "axis": {
+                                    "labelColor": "#CBD5E1",
+                                    "gridColor": "#1A315B",
+                                    "domainColor": "#1A315B",
+                                    "tickColor": "#1A315B",
+                                    "title": col_metrica,
+                                    "titleColor": "#94A8C7",
+                                    "format": ",.0f",
+                                },
+                            },
+                            "tooltip": [
+                                {"field": "Empresa", "type": "nominal"},
+                                {"field": col_metrica, "type": "quantitative", "format": ",.2f"},
+                                {"field": "Peso (%)", "type": "quantitative", "title": "% Cartera", "format": ".2f"},
+                            ],
+                        },
+                        "config": {"view": {"stroke": "transparent"}},
+                    },
+                    use_container_width=True,
+                    theme=None,
+                )
+
+                df_top10 = df_pos.sort_values(col_metrica, ascending=False).head(10)
+                val_top10 = float(df_top10[col_metrica].sum())
+                pct_top10 = (val_top10 / tot_top15 * 100.0) if tot_top15 > 0 else 0.0
+                pct_resto = max(0.0, 100.0 - pct_top10)
+
+                ct1, ct2, ct3 = st.columns(3)
+                ct1.metric(
+                    "Concentración Top 10",
+                    f"{pct_top10:.2f}%".replace(".", ","),
+                    help="Porcentaje acumulado que representan las 10 mayores posiciones sobre el total de la cartera.",
+                )
+                ct2.metric(f"Importe Top 10 ({etiqueta_modo})", formatear_moneda(val_top10))
+                ct3.metric("Resto de la cartera", f"{pct_resto:.2f}%".replace(".", ","))
+
+            col_g1, col_g2 = st.columns(2)
+
+            with col_g1:
+                with st.container(border=True):
+                    st.subheader(f"{etiqueta_modo} por País (€)")
+                    df_pais = df_pos.groupby("País", as_index=False)[col_metrica].sum()
+                    tot_pais = df_pais[col_metrica].sum()
+                    df_pais["Peso (%)"] = (df_pais[col_metrica] / tot_pais * 100).round(1) if tot_pais > 0 else 0.0
+                    st.vega_lite_chart(
+                        df_pais,
+                        {
+                            "background": "transparent",
+                            "height": 290,
+                            "mark": {"type": "arc", "innerRadius": 68, "cornerRadius": 4, "tooltip": True},
+                            "encoding": {
+                                "theta": {"field": col_metrica, "type": "quantitative"},
+                                "color": {
+                                    "field": "País",
+                                    "type": "nominal",
+                                    "scale": {"range": PALETA_TWEENVEST},
+                                    "legend": {"orient": "right", "labelColor": "#E2E8F0", "labelFontSize": 12, "title": None},
+                                },
+                                "tooltip": [
+                                    {"field": "País", "type": "nominal"},
+                                    {"field": col_metrica, "type": "quantitative", "format": ",.2f"},
+                                    {"field": "Peso (%)", "type": "quantitative", "title": "% Cartera"},
+                                ],
+                            },
+                            "config": {"view": {"stroke": "transparent"}},
+                        },
+                        use_container_width=True,
+                        theme=None,
+                    )
+
+            with col_g2:
+                with st.container(border=True):
+                    st.subheader(f"{etiqueta_modo} por Sector (€)")
+                    df_sect = df_pos.groupby("Sector", as_index=False)[col_metrica].sum()
+                    tot_sect = df_sect[col_metrica].sum()
+                    df_sect["Peso (%)"] = (df_sect[col_metrica] / tot_sect * 100).round(1) if tot_sect > 0 else 0.0
+                    st.vega_lite_chart(
+                        df_sect,
+                        {
+                            "background": "transparent",
+                            "height": 290,
+                            "mark": {"type": "arc", "innerRadius": 68, "cornerRadius": 4, "tooltip": True},
+                            "encoding": {
+                                "theta": {"field": col_metrica, "type": "quantitative"},
+                                "color": {
+                                    "field": "Sector",
+                                    "type": "nominal",
+                                    "scale": {"range": PALETA_TWEENVEST},
+                                    "legend": {"orient": "right", "labelColor": "#E2E8F0", "labelFontSize": 12, "title": None},
+                                },
+                                "tooltip": [
+                                    {"field": "Sector", "type": "nominal"},
+                                    {"field": col_metrica, "type": "quantitative", "format": ",.2f"},
+                                    {"field": "Peso (%)", "type": "quantitative", "title": "% Cartera"},
+                                ],
+                            },
+                            "config": {"view": {"stroke": "transparent"}},
+                        },
+                        use_container_width=True,
+                        theme=None,
+                    )
+
+            with st.container(border=True):
+                st.subheader(f"Análisis Detallado de Subsectores (Top 15 · {etiqueta_modo})")
+                df_sub = df_pos.groupby("Subsector", as_index=False)[col_metrica].sum()
+                tot_sub = df_sub[col_metrica].sum()
+                df_sub["Peso (%)"] = (df_sub[col_metrica] / tot_sub * 100).round(2) if tot_sub > 0 else 0.0
+                df_sub = df_sub.sort_values(col_metrica, ascending=False).head(15)
+                st.vega_lite_chart(
+                    df_sub,
+                    {
+                        "background": "transparent",
+                        "height": 320,
+                        "mark": {
+                            "type": "bar",
+                            "cornerRadiusTopLeft": 6,
+                            "cornerRadiusTopRight": 6,
+                            "color": "#0088E8",
+                            "tooltip": True,
+                        },
+                        "encoding": {
+                            "x": {
+                                "field": "Subsector",
+                                "type": "nominal",
+                                "sort": "-y",
+                                "axis": {
+                                    "labelColor": "#CBD5E1",
+                                    "domainColor": "#1A315B",
+                                    "tickColor": "#1A315B",
+                                    "title": None,
+                                    "labelAngle": -35,
+                                },
+                            },
+                            "y": {
+                                "field": "Peso (%)",
+                                "type": "quantitative",
+                                "axis": {
+                                    "labelColor": "#CBD5E1",
+                                    "gridColor": "#1A315B",
+                                    "domainColor": "#1A315B",
+                                    "tickColor": "#1A315B",
+                                    "title": "% Cartera",
+                                    "titleColor": "#94A8C7",
+                                },
+                            },
+                            "tooltip": [
+                                {"field": "Subsector", "type": "nominal"},
+                                {"field": "Peso (%)", "type": "quantitative", "format": ".2f"},
+                                {"field": col_metrica, "type": "quantitative", "format": ",.2f"},
+                            ],
+                        },
+                        "config": {"view": {"stroke": "transparent"}},
+                    },
+                    use_container_width=True,
+                    theme=None,
+                )
+
+            with st.container(border=True):
+                st.subheader(f"Exposición por Divisa ({etiqueta_modo})")
+                df_div = df_pos.groupby("Divisa", as_index=False)[col_metrica].sum()
+                tot_div = df_div[col_metrica].sum()
+                df_div["Peso (%)"] = (df_div[col_metrica] / tot_div * 100).round(1) if tot_div > 0 else 0.0
+                st.vega_lite_chart(
+                    df_div,
+                    {
+                        "background": "transparent",
+                        "height": 330,
+                        "mark": {"type": "arc", "innerRadius": 55, "cornerRadius": 4, "tooltip": True},
+                        "encoding": {
+                            "theta": {"field": col_metrica, "type": "quantitative"},
+                            "color": {
+                                "field": "Divisa",
+                                "type": "nominal",
+                                "scale": {"range": PALETA_TWEENVEST},
+                                "legend": {"orient": "bottom", "labelColor": "#E2E8F0", "labelFontSize": 12, "title": None},
+                            },
+                            "tooltip": [
+                                {"field": "Divisa", "type": "nominal"},
+                                {"field": col_metrica, "type": "quantitative", "format": ",.2f"},
+                                {"field": "Peso (%)", "type": "quantitative", "title": "% Cartera"},
+                            ],
+                        },
+                        "config": {"view": {"stroke": "transparent"}},
+                    },
+                    use_container_width=True,
+                    theme=None,
+                )
+
+    # -------------------------------------------------------------
+    # TAB 3: INSPECTOR DE LOTES FIFO ABIERTOS
+    # -------------------------------------------------------------
+    with tab_lotes:
+        st.subheader("Desglose Fiscal de Lotes Abiertos (FIFO + Scrips AL)")
+        st.caption(
+            "Aquí puedes verificar cómo cada compra y cada suscripción liberada a 0 € modifica los títulos y el precio medio de cada lote abierto."
+        )
+        if df_lotes.empty:
+            st.info("No hay lotes abiertos.")
+        else:
+            empresas_lotes = ["Todas"] + sorted(df_lotes["Empresa"].unique().tolist())
+            sel_emp_lote = st.selectbox("🏢 Filtrar lotes por empresa:", empresas_lotes)
+            df_lotes_ver = df_lotes if sel_emp_lote == "Todas" else df_lotes[df_lotes["Empresa"] == sel_emp_lote]
+
+            if sel_emp_lote != "Todas" and not df_lotes_ver.empty:
+                tot_t = df_lotes_ver["Títulos"].sum()
+                tot_c = df_lotes_ver["Coste Lote (€)"].sum()
+                l1, l2, l3 = st.columns(3)
+                l1.metric("Títulos Totales", f"{tot_t:,.4f}".rstrip("0").rstrip("."))
+                l2.metric("Coste Total FIFO", formatear_moneda(tot_c))
+                l3.metric("Precio Medio", formatear_moneda(tot_c / tot_t if tot_t > 0 else 0.0))
+
+            st.dataframe(
+                df_lotes_ver.style.format(
+                    {
+                        "Títulos": "{:,.4f}",
+                        "Precio Medio Lote (€)": "{:,.4f} €",
+                        "Coste Lote (€)": "{:,.2f} €",
+                    }
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+    # -------------------------------------------------------------
+    # TAB 4: HISTORIAL DE VENTAS REALIZADAS (FIFO)
+    # -------------------------------------------------------------
+    with tab_ventas:
+        st.subheader("Ventas Realizadas y Plusvalías / Minusvalías (FIFO)")
+        st.info(
+            "📝 **Equivalencia de casillas en la Renta (Renta Web):**\n"
+            "- **Casilla 0328** (*Importe global de las transmisiones efectuadas*) equivale al **Valor de transmisión (€)**.\n"
+            "- **Casilla 0331** (*Valor de adquisición global de los valores transmitidos*) equivale al **Coste adquisición FIFO (€)**.\n"
+            "- **Casillas 0332, 0336, 0339** (*Ganancias patrimoniales*) equivalen a la **Plusvalía realizada (€)**."
+        )
+        if df_ventas.empty:
+            st.info("Todavía no hay ventas registradas en `MovimientosCompraVenta`.")
+        else:
+            tot_coste_v = float(df_ventas["Coste Adq. FIFO (€)"].sum())
+            tot_trans_v = float(df_ventas["Valor Transmisión (€)"].sum())
+            tot_plus_v = float(df_ventas["Plusvalía Realizada (€)"].sum())
+
+            v1, v2, v3 = st.columns(3)
+            v1.metric("Coste Adq. FIFO (Cas. 0331)", formatear_moneda(tot_coste_v))
+            v2.metric("Valor Transmisión (Cas. 0328)", formatear_moneda(tot_trans_v))
+            v3.metric(
+                "Plusvalía Realizada (Cas. 0332/0336/0339)",
+                formatear_moneda(tot_plus_v),
+                delta=f"{(tot_plus_v / tot_coste_v * 100.0):+.2f}%" if tot_coste_v > 0 else "0,00%",
+            )
+
+            st.markdown("<br>", unsafe_allow_html=True)
+            df_ventas_ver = df_ventas.rename(
+                columns={
+                    "Coste Adq. FIFO (€)": "Coste Adq. FIFO · Cas. 0331 (€)",
+                    "Valor Transmisión (€)": "Valor Transmisión · Cas. 0328 (€)",
+                    "Plusvalía Realizada (€)": "Plusvalía Realizada · Cas. 0332/36/39 (€)",
+                }
+            )
+            st.dataframe(
+                df_ventas_ver.style.format(
+                    {
+                        "Títulos Vendidos": "{:,.2f}",
+                        "Coste Adq. FIFO · Cas. 0331 (€)": "{:,.2f} €",
+                        "Valor Transmisión · Cas. 0328 (€)": "{:,.2f} €",
+                        "Plusvalía Realizada · Cas. 0332/36/39 (€)": "{:+,.2f} €",
+                        "Rentabilidad (%)": "{:+.2f}%",
+                    }
+                ).map(
+                    _color_positivo_negativo,
+                    subset=["Plusvalía Realizada · Cas. 0332/36/39 (€)", "Rentabilidad (%)"],
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            csv_v = df_ventas_ver.to_csv(index=False, sep=";").encode("utf-8-sig")
+            st.download_button(
+                label="⬇️ Descargar Ventas FIFO (CSV)",
+                data=csv_v,
+                file_name="Ventas_Realizadas_FIFO.csv",
+                mime="text/csv",
+            )
+
+    # -------------------------------------------------------------
+    # TAB 5: EVOLUCIÓN Y COMPARATIVA MENSUAL DE DIVIDENDOS
+    # -------------------------------------------------------------
+    with tab_divs:
+        mostrar_graficos_dividendos_mensuales()
+
+        st.markdown("---")
+        st.markdown("### 📊 Rentabilidad y Crecimiento de Dividendos por Acción")
+        st.caption(
+            "Estimación anual basada en los últimos 12 meses de Yahoo Finance (`Dividendo/Año`, `Dividendo/Mes`, `Crec. 5Y`) y tu coste real FIFO (`Rent. sobre Coste`)."
+        )
+
+        if df_pos.empty:
+            st.info("No hay posiciones activas para mostrar la tabla de dividendos.")
+        else:
+            tickers_pos = tuple(df_pos["Ticker"].dropna().unique().tolist())
+            with st.spinner("Calculando crecimiento de dividendo 5Y (Yahoo Finance)..."):
+                metricas_div = obtener_metricas_dividendos_5y(tickers_pos)
+
+            fx_map = meta.get("fx_a_eur", {"EUR": 1.0})
+            filas_div_tbl = []
+
+            for _, r in df_pos.iterrows():
+                tk = str(r.get("Ticker") or "").strip()
+                tit = float(r.get("Títulos") or 0.0)
+                val_act = float(r.get("Valor Actual (€)") or 0.0)
+                inv = float(r.get("Invertido (€)") or 0.0)
+                info_d = metricas_div.get(tk, {})
+
+                div_acc_orig = float(info_d.get("div_anual_accion") or 0.0)
+                moneda_d = info_d.get("moneda") or str(r.get("Divisa") or "EUR").upper()
+                tasa_fx = float(fx_map.get(moneda_d, 1.0))
+
+                div_anio_eur = div_acc_orig * tasa_fx * tit
+                div_mes_eur = div_anio_eur / 12.0
+                yield_actual = (div_anio_eur / val_act * 100.0) if val_act > 0 else 0.0
+                yoc_est = (div_anio_eur / inv * 100.0) if inv > 0 else 0.0
+                cagr_5y = info_d.get("cagr_5y")
+
+                filas_div_tbl.append(
+                    {
+                        "Acción": f"{r['Empresa']} ({tk})" if tk and tk != "—" else r["Empresa"],
+                        "Rent. por Dividendo (%)": round(yield_actual, 2),
+                        "Crec. Dividendo 5Y (%)": cagr_5y,
+                        "Dividendo/Mes (€)": round(div_mes_eur, 2),
+                        "Dividendo/Año (€)": round(div_anio_eur, 2),
+                        "Rent. sobre Coste (%)": round(yoc_est, 2),
+                    }
+                )
+
+            df_div_tbl = pd.DataFrame(filas_div_tbl).sort_values(
+                by="Rent. sobre Coste (%)", ascending=False
+            ).reset_index(drop=True)
+
+            # Fila de totales ponderados de la cartera
+            tot_div_anio = df_div_tbl["Dividendo/Año (€)"].sum()
+            tot_div_mes = tot_div_anio / 12.0
+            tot_yield = (tot_div_anio / valor_total * 100.0) if valor_total > 0 else 0.0
+            tot_yoc = (tot_div_anio / invertido_total * 100.0) if invertido_total > 0 else 0.0
+
+            df_cagr_val = df_div_tbl.dropna(subset=["Crec. Dividendo 5Y (%)"])
+            if not df_cagr_val.empty and df_cagr_val["Dividendo/Año (€)"].sum() > 0:
+                tot_cagr = (
+                    (df_cagr_val["Crec. Dividendo 5Y (%)"] * df_cagr_val["Dividendo/Año (€)"]).sum()
+                    / df_cagr_val["Dividendo/Año (€)"].sum()
+                )
+            else:
+                tot_cagr = None
+
+            fila_total = pd.DataFrame(
+                [
+                    {
+                        "Acción": "Total de la cartera",
+                        "Rent. por Dividendo (%)": round(tot_yield, 2),
+                        "Crec. Dividendo 5Y (%)": round(tot_cagr, 2) if tot_cagr is not None else None,
+                        "Dividendo/Mes (€)": round(tot_div_mes, 2),
+                        "Dividendo/Año (€)": round(tot_div_anio, 2),
+                        "Rent. sobre Coste (%)": round(tot_yoc, 2),
+                    }
+                ]
+            )
+
+            df_div_final = pd.concat([df_div_tbl, fila_total], ignore_index=True)
+
+            st.dataframe(
+                df_div_final.style.format(
+                    {
+                        "Rent. por Dividendo (%)": "{:.2f}%",
+                        "Crec. Dividendo 5Y (%)": lambda v: "—" if pd.isna(v) else f"{v:+.2f}%",
+                        "Dividendo/Mes (€)": "{:,.2f} €",
+                        "Dividendo/Año (€)": "{:,.2f} €",
+                        "Rent. sobre Coste (%)": "{:.2f}%",
+                    }
+                ).map(_color_positivo_negativo, subset=["Crec. Dividendo 5Y (%)"]),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+    # -------------------------------------------------------------
+    # TAB 7: CALENDARIO REAL DE DIVIDENDOS
+    # -------------------------------------------------------------
+    # TAB 7: CALENDARIO DE PRÓXIMOS DIVIDENDOS ANUNCIADOS
+    # -------------------------------------------------------------
+    with tab_cal:
+        _mostrar_calendario_dividendos(df_pos, meta.get("fx_a_eur", {"EUR": 1.0}))
