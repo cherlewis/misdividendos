@@ -731,7 +731,7 @@ def mostrar_cartera():
     # -------------------------------------------------------------
     # TAB 4: HISTORIAL DE VENTAS REALIZADAS (FIFO)
     # -------------------------------------------------------------
-        with tab_ventas:
+    with tab_ventas:
         st.subheader("Ventas Realizadas y Plusvalías / Minusvalías (FIFO)")
         st.info(
             "📝 **Equivalencia de casillas en la Renta (Renta Web):**\n"
@@ -793,8 +793,11 @@ def mostrar_cartera():
                 data=df_ventas_ver.to_csv(index=False, sep=";").encode("utf-8-sig"),
                 file_name=f"Ventas_Realizadas_FIFO_{anio_sel}.csv",
                 mime="text/csv",
-            ).     
-            
+            )
+
+
+
+    
     # -------------------------------------------------------------
     # TAB 5: EVOLUCIÓN Y COMPARATIVA MENSUAL DE DIVIDENDOS
     # -------------------------------------------------------------
