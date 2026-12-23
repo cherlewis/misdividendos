@@ -731,7 +731,7 @@ def mostrar_cartera():
     # -------------------------------------------------------------
     # TAB 4: HISTORIAL DE VENTAS REALIZADAS (FIFO)
     # -------------------------------------------------------------
-    with tab_ventas:
+        with tab_ventas:
         st.subheader("Ventas Realizadas y Plusvalías / Minusvalías (FIFO)")
         st.info(
             "📝 **Equivalencia de casillas en la Renta (Renta Web):**\n"
@@ -742,9 +742,17 @@ def mostrar_cartera():
         if df_ventas.empty:
             st.info("Todavía no hay ventas registradas en `MovimientosCompraVenta`.")
         else:
-            tot_coste_v = float(df_ventas["Coste Adq. FIFO (€)"].sum())
-            tot_trans_v = float(df_ventas["Valor Transmisión (€)"].sum())
-            tot_plus_v = float(df_ventas["Plusvalía Realizada (€)"].sum())
+            anios = df_ventas["Fecha Venta"].astype(str).str[:4]
+            anio_sel = st.selectbox(
+                "📅 Año fiscal:",
+                sorted(anios.unique(), reverse=True) + ["Todos"],
+                key="ventas_anio",
+            )
+            df_anio = df_ventas if anio_sel == "Todos" else df_ventas[anios == anio_sel]
+
+            tot_coste_v = float(df_anio["Coste Adq. FIFO (€)"].sum())
+            tot_trans_v = float(df_anio["Valor Transmisión (€)"].sum())
+            tot_plus_v = float(df_anio["Plusvalía Realizada (€)"].sum())
 
             v1, v2, v3 = st.columns(3)
             v1.metric("Coste Adq. FIFO (Cas. 0331)", formatear_moneda(tot_coste_v))
@@ -752,11 +760,11 @@ def mostrar_cartera():
             v3.metric(
                 "Plusvalía Realizada (Cas. 0332/0336/0339)",
                 formatear_moneda(tot_plus_v),
-                delta=f"{(tot_plus_v / tot_coste_v * 100.0):+.2f}%" if tot_coste_v > 0 else "0,00%",
+                delta=f"{(tot_plus_v / tot_coste_v * 100.0):+.2f}%" if tot_coste_v > 0 else None,
             )
 
             st.markdown("<br>", unsafe_allow_html=True)
-            df_ventas_ver = df_ventas.rename(
+            df_ventas_ver = df_anio.rename(
                 columns={
                     "Coste Adq. FIFO (€)": "Coste Adq. FIFO · Cas. 0331 (€)",
                     "Valor Transmisión (€)": "Valor Transmisión · Cas. 0328 (€)",
@@ -780,14 +788,13 @@ def mostrar_cartera():
                 hide_index=True,
             )
 
-            csv_v = df_ventas_ver.to_csv(index=False, sep=";").encode("utf-8-sig")
             st.download_button(
                 label="⬇️ Descargar Ventas FIFO (CSV)",
-                data=csv_v,
-                file_name="Ventas_Realizadas_FIFO.csv",
+                data=df_ventas_ver.to_csv(index=False, sep=";").encode("utf-8-sig"),
+                file_name=f"Ventas_Realizadas_FIFO_{anio_sel}.csv",
                 mime="text/csv",
-            )
-
+            ).     
+            
     # -------------------------------------------------------------
     # TAB 5: EVOLUCIÓN Y COMPARATIVA MENSUAL DE DIVIDENDOS
     # -------------------------------------------------------------
