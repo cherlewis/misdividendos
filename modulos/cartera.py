@@ -1,5 +1,7 @@
+from datetime import datetime
 import pandas as pd
 import streamlit as st
+import yfinance as yf
 from config_ui import PALETA_TWEENVEST
 from modulos.evolucion_cartera import mostrar_evolucion_temporal
 from modulos.graficos_dividendos import mostrar_graficos_dividendos_mensuales
@@ -20,85 +22,183 @@ MESES_NOMBRES = [
 ]
 
 
-def _mostrar_calendario_dividendos():
-    """Muestra un calendario real (Ene-Dic) con los dividendos efectivamente cobrados en Supabase."""
-    st.markdown("### 📆 Calendario Real de Dividendos Cobrados")
-    st.caption("Solo importes reales registrados en `MovimientosDividendos`, sin estimaciones ni proyecciones.")
+@st.cache_data(ttl=3600, show_spinner=False)
+def _obtener_proximos_dividendos_yahoo(tickers_tuple: tuple):
+    """
+    Consulta en Yahoo Finance los próximos dividendos ya anunciados (sin estimaciones)
+    para cada ticker activo en cartera.
+    """
+    hoy = pd.Timestamp.now().normalize()
+    anunciados = []
 
-    try:
-        supabase = get_supabase()
-        acumulado = []
-        inicio = 0
-        lote = 1000
-        while True:
-            res = (
-                supabase.table(Tablas.DIVIDENDOS)
-                .select("fecha, empresa, bruto_ing, neto_ing, pais")
-                .range(inicio, inicio + lote - 1)
-                .execute()
+    for tk_raw in tickers_tuple:
+        tk = str(tk_raw or "").strip()
+        if not tk or tk == "—":
+            continue
+        try:
+            t = yf.Ticker(tk)
+            info = t.info or {}
+            cal = t.calendar or {}
+
+            ex_date = None
+            pay_date = None
+
+            # 1) Intentamos desde ticker.calendar
+            if isinstance(cal, dict):
+                ex_val = cal.get("Ex-Dividend Date")
+                pay_val = cal.get("Dividend Date")
+                if ex_val:
+                    ex_date = pd.to_datetime(ex_val, errors="coerce")
+                if pay_val:
+                    pay_date = pd.to_datetime(pay_val, errors="coerce")
+
+            # 2) Fallback desde ticker.info (timestamps Unix)
+            if (ex_date is None or pd.isna(ex_date)) and info.get("exDividendDate"):
+                ex_date = pd.to_datetime(info.get("exDividendDate"), unit="s", errors="coerce")
+            if (pay_date is None or pd.isna(pay_date)) and info.get("dividendDate"):
+                pay_date = pd.to_datetime(info.get("dividendDate"), unit="s", errors="coerce")
+
+            if ex_date is not None and pd.notna(ex_date):
+                ex_date = ex_date.tz_localize(None).normalize() if ex_date.tzinfo else ex_date.normalize()
+            else:
+                ex_date = None
+
+            if pay_date is not None and pd.notna(pay_date):
+                pay_date = pay_date.tz_localize(None).normalize() if pay_date.tzinfo else pay_date.normalize()
+            else:
+                pay_date = None
+
+            fecha_ref = pay_date or ex_date
+            if fecha_ref is None or fecha_ref < hoy:
+                continue
+
+            # Importe del último dividendo anunciado por acción (si está disponible)
+            div_por_accion = float(info.get("lastDividendValue") or 0.0)
+            moneda = str(info.get("currency") or "").strip()
+            if moneda in ("GBp", "GBX"):
+                div_por_accion = div_por_accion / 100.0
+                moneda = "GBP"
+            else:
+                moneda = moneda.upper()
+
+            anunciados.append(
+                {
+                    "Ticker": tk,
+                    "Fecha Pago": pay_date,
+                    "Fecha Ex-Div": ex_date,
+                    "Fecha Ref": fecha_ref,
+                    "Div/Acción": div_por_accion,
+                    "Moneda": moneda,
+                }
             )
-            datos = res.data or []
-            acumulado.extend(datos)
-            if len(datos) < lote:
-                break
-            inicio += lote
-    except Exception as e:
-        st.error(f"❌ Error al cargar `{Tablas.DIVIDENDOS}`: {e}")
+        except Exception:
+            continue
+
+    return anunciados
+
+
+def _mostrar_calendario_dividendos(df_pos: pd.DataFrame, fx_map: dict):
+    """Muestra un calendario con los próximos dividendos ya anunciados oficialmente en Yahoo Finance."""
+    st.markdown("### 📆 Próximos Dividendos Anunciados")
+    st.caption(
+        "Solo dividendos **ya anunciados** con fecha futura en Yahoo Finance (sin proyecciones ni histórico). "
+        "El mes mostrado usa la **fecha de pago** (o la fecha ex-dividendo si aún no se ha publicado la de pago)."
+    )
+
+    if df_pos is None or df_pos.empty:
+        st.info("No hay posiciones activas en cartera.")
         return
 
-    if not acumulado:
-        st.info("Todavía no hay dividendos registrados en `MovimientosDividendos`.")
+    tickers = tuple(sorted({str(t).strip() for t in df_pos["Ticker"].dropna().unique() if str(t).strip() and str(t).strip() != "—"}))
+    with st.spinner("Consultando próximos dividendos anunciados en Yahoo Finance..."):
+        anunciados = _obtener_proximos_dividendos_yahoo(tickers)
+
+    if not anunciados:
+        st.info("Ninguna de tus empresas tiene todavía un dividendo futuro anunciado en Yahoo Finance.")
         return
 
-    df_cal = pd.DataFrame(acumulado)
-    df_cal["fecha_dt"] = pd.to_datetime(df_cal["fecha"], errors="coerce")
-    df_cal = df_cal.dropna(subset=["fecha_dt"]).copy()
-    df_cal["anio"] = df_cal["fecha_dt"].dt.year.astype(int)
-    df_cal["mes"] = df_cal["fecha_dt"].dt.month.astype(int)
-    df_cal["dia"] = df_cal["fecha_dt"].dt.day.astype(int)
-    df_cal["empresa"] = df_cal["empresa"].fillna("Sin especificar").astype(str).str.strip().str.upper()
-    df_cal["bruto_ing"] = pd.to_numeric(df_cal["bruto_ing"], errors="coerce").fillna(0.0)
-    df_cal["neto_ing"] = pd.to_numeric(df_cal["neto_ing"], errors="coerce").fillna(0.0)
+    mapa_pos = {}
+    for _, r in df_pos.iterrows():
+        tk = str(r.get("Ticker") or "").strip()
+        if tk and tk != "—":
+            mapa_pos[tk] = {
+                "Empresa": str(r.get("Empresa") or tk),
+                "Títulos": float(r.get("Títulos") or 0.0),
+                "Divisa": str(r.get("Divisa") or "EUR").upper(),
+            }
 
-    anios = sorted(df_cal["anio"].unique().tolist(), reverse=True)
-    c1, c2 = st.columns([1.2, 1.8])
-    with c1:
-        anio_sel = st.selectbox("Año:", options=anios, index=0, key="cal_div_anio")
-    with c2:
-        tipo_imp = st.radio(
-            "Mostrar importes en:",
-            ["Neto (€)", "Bruto (€)"],
-            horizontal=True,
-            key="cal_div_tipo",
+    filas = []
+    for item in anunciados:
+        info_p = mapa_pos.get(item["Ticker"])
+        if not info_p:
+            continue
+        mon = item["Moneda"] or info_p["Divisa"]
+        tasa = float(fx_map.get(mon, 1.0))
+        importe_bruto_eur = item["Div/Acción"] * info_p["Títulos"] * tasa if item["Div/Acción"] > 0 else 0.0
+        f_ref = item["Fecha Ref"]
+        filas.append(
+            {
+                "Empresa": info_p["Empresa"],
+                "Ticker": item["Ticker"],
+                "Año": int(f_ref.year),
+                "Mes": int(f_ref.month),
+                "Día": int(f_ref.day),
+                "Fecha Ref": f_ref,
+                "Fecha Pago": item["Fecha Pago"].strftime("%d/%m/%Y") if item["Fecha Pago"] is not None else "—",
+                "Fecha Ex-Div": item["Fecha Ex-Div"].strftime("%d/%m/%Y") if item["Fecha Ex-Div"] is not None else "—",
+                "Títulos": info_p["Títulos"],
+                "Div/Acción (Orig.)": item["Div/Acción"],
+                "Divisa": mon,
+                "Importe Bruto (€)": round(importe_bruto_eur, 2),
+            }
         )
-    col_val = "neto_ing" if tipo_imp.startswith("Neto") else "bruto_ing"
 
-    df_a = df_cal[df_cal["anio"] == anio_sel].copy()
-    total_anio = float(df_a[col_val].sum())
-    st.markdown(f"**Total cobrado en {anio_sel} ({tipo_imp}):** {formatear_moneda(total_anio)} · **{len(df_a)}** pagos")
+    if not filas:
+        st.info("No se encontraron dividendos futuros para las posiciones activas.")
+        return
+
+    df_prox = pd.DataFrame(filas).sort_values("Fecha Ref").reset_index(drop=True)
+    anios_meses = sorted(df_prox[["Año", "Mes"]].drop_duplicates().itertuples(index=False, name=None))
+
+    total_prox = float(df_prox["Importe Bruto (€)"].sum())
+    st.markdown(f"**Total anunciado próximo:** {formatear_moneda(total_prox)} · **{len(df_prox)}** pago(s) confirmado(s)")
     st.markdown("---")
 
-    # Cuadrícula de 12 meses (3 filas x 4 columnas)
-    for fila_idx in range(0, 12, 4):
-        cols = st.columns(4)
-        for j in range(4):
-            mes_num = fila_idx + j + 1
-            df_m = df_a[df_a["mes"] == mes_num].sort_values("dia")
-            total_mes = float(df_m[col_val].sum())
+    # Tarjetas agrupadas por Mes/Año futuro anunciado
+    for i in range(0, len(anios_meses), 3):
+        cols = st.columns(3)
+        for j in range(3):
+            if i + j >= len(anios_meses):
+                break
+            anio_m, mes_m = anios_meses[i + j]
+            df_m = df_prox[(df_prox["Año"] == anio_m) & (df_prox["Mes"] == mes_m)].sort_values("Día")
+            tot_m = float(df_m["Importe Bruto (€)"].sum())
             with cols[j]:
                 with st.container(border=True):
-                    st.markdown(f"**{MESES_NOMBRES[mes_num - 1]}**")
-                    if df_m.empty:
-                        st.caption("Sin cobros")
-                    else:
-                        st.markdown(
-                            f"<span style='color:#00D4AA; font-size:1.05em; font-weight:700;'>{formatear_moneda(total_mes)}</span>",
-                            unsafe_allow_html=True,
-                        )
-                        lineas = []
-                        for _, r in df_m.iterrows():
-                            lineas.append(f"`{int(r['dia']):02d}` · **{r['empresa']}** ({formatear_moneda(float(r[col_val]))})")
-                        st.markdown("<br>".join(lineas), unsafe_allow_html=True)
+                    st.markdown(f"**{MESES_NOMBRES[mes_m - 1]} {anio_m}**")
+                    st.markdown(
+                        f"<span style='color:#00D4AA; font-size:1.08em; font-weight:700;'>{formatear_moneda(tot_m)}</span>",
+                        unsafe_allow_html=True,
+                    )
+                    lineas = []
+                    for _, r in df_m.iterrows():
+                        imp_txt = formatear_moneda(float(r["Importe Bruto (€)"])) if r["Importe Bruto (€)"] > 0 else "Importe pend."
+                        lineas.append(f"`{int(r['Día']):02d}` · **{r['Empresa']}** ({imp_txt})")
+                    st.markdown("<br>".join(lineas), unsafe_allow_html=True)
+
+    st.markdown("##### 📋 Detalle de próximos dividendos anunciados")
+    df_ver = df_prox[["Fecha Pago", "Fecha Ex-Div", "Empresa", "Ticker", "Títulos", "Div/Acción (Orig.)", "Divisa", "Importe Bruto (€)"]]
+    st.dataframe(
+        df_ver.style.format(
+            {
+                "Títulos": "{:,.2f}",
+                "Div/Acción (Orig.)": "{:,.4f}",
+                "Importe Bruto (€)": "{:,.2f} €",
+            }
+        ),
+        use_container_width=True,
+        hide_index=True,
+    )
 
 
 def _color_positivo_negativo(val):
@@ -727,5 +827,7 @@ def mostrar_cartera():
     # -------------------------------------------------------------
     # TAB 7: CALENDARIO REAL DE DIVIDENDOS
     # -------------------------------------------------------------
+    # TAB 7: CALENDARIO DE PRÓXIMOS DIVIDENDOS ANUNCIADOS
+    # -------------------------------------------------------------
     with tab_cal:
-        _mostrar_calendario_dividendos()
+        _mostrar_calendario_dividendos(df_pos, meta.get("fx_a_eur", {"EUR": 1.0}))
