@@ -709,7 +709,7 @@ def mostrar_cartera():
             df_lotes_ver = df_lotes if sel_emp_lote == "Todas" else df_lotes[df_lotes["Empresa"] == sel_emp_lote]
 
             if sel_emp_lote != "Todas" and not df_lotes_ver.empty:
-                tot_t = df_lotes_ver["Títulos"].sum()
+                tot_t = round(df_lotes_ver["Títulos"].sum(), 2)
                 tot_c = df_lotes_ver["Coste Lote (€)"].sum()
                 l1, l2, l3 = st.columns(3)
                 l1.metric("Títulos Totales", f"{tot_t:,.4f}".rstrip("0").rstrip("."))
