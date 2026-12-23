@@ -8,95 +8,97 @@ from modulos.motor_cartera import (
     obtener_cotizaciones_y_divisas,
     obtener_metricas_dividendos_5y,
 )
-from utils import formatear_moneda
+from schema_db import Tablas
+from utils import formatear_moneda, get_supabase
+
+__all__ = ["mostrar_cartera"]
 
 
-def _color_positivo_negativo(val):
-    try:
-        num = float(val)
-        if num > 0.005:
-            return "color: #4ade80; font-weight: 600;"
-        if num < -0.005:
-            return "color: #f87171; font-weight: 600;"
-    except Exception:
-        pass
-    return "color: #94A8C7;"
+MESES_NOMBRES = [
+    "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+    "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
+]
 
 
-def mostrar_cartera():
-    # Cabecera + botón de refresco rápido de Yahoo Finance
-    col_head, col_btn = st.columns([3.5, 1])
-    with col_head:
-        st.markdown("## Mi Cartera · Posiciones en Tiempo Real")
-        st.markdown(
-            "<p style='color: #94A8C7; margin-top:-10px;'>Calculada automáticamente desde <code>MovimientosCompraVenta</code> con motor FIFO y reparto proporcional de scrips liberados.</p>",
-            unsafe_allow_html=True,
-        )
-    with col_btn:
-        st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
-        if st.button("🔄 Actualizar precios", type="primary", use_container_width=True):
-            obtener_cotizaciones_y_divisas.clear()
-            st.rerun()
+def _mostrar_calendario_dividendos():
+    """Muestra un calendario real (Ene-Dic) con los dividendos efectivamente cobrados en Supabase."""
+    st.markdown("### 📆 Calendario Real de Dividendos Cobrados")
+    st.caption("Solo importes reales registrados en `MovimientosDividendos`, sin estimaciones ni proyecciones.")
 
     try:
-        with st.spinner("Calculando posiciones FIFO y sincronizando cotizaciones..."):
-            df_pos, df_lotes, df_ventas, meta = calcular_cartera_completa(cargar_cotizaciones=True)
+        supabase = get_supabase()
+        acumulado = []
+        inicio = 0
+        lote = 1000
+        while True:
+            res = (
+                supabase.table(Tablas.DIVIDENDOS)
+                .select("fecha, empresa, bruto_ing, neto_ing, pais")
+                .range(inicio, inicio + lote - 1)
+                .execute()
+            )
+            datos = res.data or []
+            acumulado.extend(datos)
+            if len(datos) < lote:
+                break
+            inicio += lote
     except Exception as e:
-        st.error(f"❌ Error al calcular la cartera: {e}")
+        st.error(f"❌ Error al cargar `{Tablas.DIVIDENDOS}`: {e}")
         return
 
-    if df_pos.empty and df_ventas.empty:
-        st.info(
-            "Todavía no hay movimientos en `MovimientosCompraVenta`. Sube tus PDFs en **Compras y Ventas** o cierra una ampliación en **Gestor de Derechos** para ver tus posiciones aquí."
+    if not acumulado:
+        st.info("Todavía no hay dividendos registrados en `MovimientosDividendos`.")
+        return
+
+    df_cal = pd.DataFrame(acumulado)
+    df_cal["fecha_dt"] = pd.to_datetime(df_cal["fecha"], errors="coerce")
+    df_cal = df_cal.dropna(subset=["fecha_dt"]).copy()
+    df_cal["anio"] = df_cal["fecha_dt"].dt.year.astype(int)
+    df_cal["mes"] = df_cal["fecha_dt"].dt.month.astype(int)
+    df_cal["dia"] = df_cal["fecha_dt"].dt.day.astype(int)
+    df_cal["empresa"] = df_cal["empresa"].fillna("Sin especificar").astype(str).str.strip().str.upper()
+    df_cal["bruto_ing"] = pd.to_numeric(df_cal["bruto_ing"], errors="coerce").fillna(0.0)
+    df_cal["neto_ing"] = pd.to_numeric(df_cal["neto_ing"], errors="coerce").fillna(0.0)
+
+    anios = sorted(df_cal["anio"].unique().tolist(), reverse=True)
+    c1, c2 = st.columns([1.2, 1.8])
+    with c1:
+        anio_sel = st.selectbox("Año:", options=anios, index=0, key="cal_div_anio")
+    with c2:
+        tipo_imp = st.radio(
+            "Mostrar importes en:",
+            ["Neto (€)", "Bruto (€)"],
+            horizontal=True,
+            key="cal_div_tipo",
         )
+    col_val = "neto_ing" if tipo_imp.startswith("Neto") else "bruto_ing"
 
-    # Barra informativa discreta (hora de cotización + tipos de cambio aplicados)
-    fx_chips = []
-    for div, tasa in sorted(meta.get("fx_a_eur", {}).items()):
-        if div != "EUR" and tasa > 0:
-            fx_chips.append(f"1 {div} = {tasa:.4f} €")
-    info_bar = f"🕒 Cotizaciones en caché: **{meta.get('hora_precios') or 'Sin precios'}**"
-    if fx_chips:
-        info_bar += " · 💱 " + " | ".join(fx_chips)
-    info_bar += f" · 📄 {meta.get('total_movimientos', 0)} movimientos procesados"
-    st.caption(info_bar)
+    df_a = df_cal[df_cal["anio"] == anio_sel].copy()
+    total_anio = float(df_a[col_val].sum())
+    st.markdown(f"**Total cobrado en {anio_sel} ({tipo_imp}):** {formatear_moneda(total_anio)} · **{len(df_a)}** pagos")
+    st.markdown("---")
 
-    # Avisos de control (tickers faltantes o descuadres FIFO)
-    if meta.get("sin_ticker"):
-        with st.expander(
-            f"⚠️ {len(meta['sin_ticker'])} posición(es) sin TickerYahoo (valoradas al precio de coste)"
-        ):
-            st.write(
-                "Añade su `TickerYahoo` en **Gestor de Empresas** para ver su cotización en vivo:"
-            )
-            st.write(", ".join(meta["sin_ticker"]))
-
-    if meta.get("avisos"):
-        with st.expander(f"ℹ️ Avisos del motor FIFO ({len(meta['avisos'])})"):
-            for av in meta["avisos"]:
-                st.write(f"- {av}")
-
-    # ==========================================
-    # 🎯 KPIs PRINCIPALES (ESTILO TWEENVEST)
-    # ==========================================
-    valor_total = float(df_pos["Valor Actual (€)"].sum()) if not df_pos.empty else 0.0
-    invertido_total = float(df_pos["Invertido (€)"].sum()) if not df_pos.empty else 0.0
-    plusvalia_latente = valor_total - invertido_total
-    plusvalia_lat_pct = (plusvalia_latente / invertido_total * 100.0) if invertido_total > 0 else 0.0
-
-    hoy_eur = float(df_pos["Hoy (€)"].sum()) if not df_pos.empty else 0.0
-    valor_ayer = valor_total - hoy_eur
-    hoy_pct = (hoy_eur / valor_ayer * 100.0) if valor_ayer > 0 else 0.0
-
-    divs_netos_activas = float(df_pos["Div. Netos (€)"].sum()) if not df_pos.empty else 0.0
-    rent_total_eur = plusvalia_latente + divs_netos_activas
-    rent_total_pct = (rent_total_eur / invertido_total * 100.0) if invertido_total > 0 else 0.0
-
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric(
-        "Valor de Mercado",
-        formatear_moneda(valor_total),
-        delta=f"{hoy_eur:+,.2f} € ({hoy_pct:+.2f}%) hoy".replace(",", "X").replace(".", ",").replace("X", "."),
+    # Cuadrícula de 12 meses (3 filas x 4 columnas)
+    for fila_idx in range(0, 12, 4):
+        cols = st.columns(4)
+        for j in range(4):
+            mes_num = fila_idx + j + 1
+            df_m = df_a[df_a["mes"] == mes_num].sort_values("dia")
+            total_mes = float(df_m[col_val].sum())
+            with cols[j]:
+                with st.container(border=True):
+                    st.markdown(f"**{MESES_NOMBRES[mes_num - 1]}**")
+                    if df_m.empty:
+                        st.caption("Sin cobros")
+                    else:
+                        st.markdown(
+                            f"<span style='color:#00D4AA; font-size:1.05em; font-weight:700;'>{formatear_moneda(total_mes)}</span>",
+                            unsafe_allow_html=True,
+                        )
+                        lineas = []
+                        for _, r in df_m.iterrows():
+                            lineas.append(f"`{int(r['dia']):02d}` · **{r['empresa']}** ({formatear_moneda(float(r[col_val]))})")
+                        st.markdown("<br>".join(lineas), unsafe_allow_html=True)
     )
     k2.metric(
         "Capital Invertido",
@@ -120,7 +122,7 @@ def mostrar_cartera():
     # ==========================================
     # 📑 PESTAÑAS DE MI CARTERA
     # ==========================================
-    tab_pos, tab_evo, tab_dist, tab_lotes, tab_ventas, tab_divs = st.tabs(
+    tab_pos, tab_evo, tab_dist, tab_lotes, tab_ventas, tab_divs, tab_cal = st.tabs(
         [
             "📊 Posiciones Activas",
             "📈 Evolución Temporal",
@@ -128,6 +130,7 @@ def mostrar_cartera():
             "🔍 Lotes FIFO (Auditoría)",
             "💰 Ventas Realizadas",
             "📅 Dividendos Mensuales",
+            "📆 Calendario",
         ]
     )
 
@@ -649,3 +652,9 @@ def mostrar_cartera():
                 use_container_width=True,
                 hide_index=True,
             )
+
+    # -------------------------------------------------------------
+    # TAB 7: CALENDARIO REAL DE DIVIDENDOS
+    # -------------------------------------------------------------
+    with tab_cal:
+        _mostrar_calendario_dividendos()
