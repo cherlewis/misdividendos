@@ -26,6 +26,8 @@ from modulos.auditorias import (
     mostrar_asistente_renta,
 )
 
+from modulos.predictor_fiscal import mostrar_predictor_fiscal
+
 # ==========================================
 # 🎨 CONFIGURACIÓN GLOBAL (DEBE IR PRIMERO)
 # ==========================================
