@@ -141,6 +141,12 @@ paginas = {
             icon=":material/receipt_long:",
             url_path="renta-web",
         ),
+        st.Page(
+            mostrar_predictor_fiscal,
+            title="Predictor Fiscal",
+            icon=":material/calculate:",
+            url_path="predictor-fiscal",
+        ),        
     ],
 }
 
