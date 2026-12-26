@@ -467,6 +467,7 @@ def mostrar_cartera():
             )
             col_metrica = "Valor Actual (€)" if modo_dist == "Valor Actual (€)" else "Invertido (€)"
             etiqueta_modo = "Peso Real" if modo_dist == "Valor Actual (€)" else "Peso Invertido"
+            mostrar_mapa_cartera(df_pos, col_metrica)
 
             with st.container(border=True):
                 st.subheader(f"Top 15 Empresas en Cartera ({etiqueta_modo})")
