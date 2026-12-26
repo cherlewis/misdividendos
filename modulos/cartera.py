@@ -12,6 +12,8 @@ from modulos.motor_cartera import (
 )
 from schema_db import Tablas
 from utils import formatear_moneda, get_supabase
+# Para los logos
+from modulos.mapa_cartera import mostrar_mapa_cartera
 
 __all__ = ["mostrar_cartera"]
 
