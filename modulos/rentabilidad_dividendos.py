@@ -48,6 +48,72 @@ def _pct(v) -> str:
     return "—" if pd.isna(v) else f"{v:.2f} %".replace(".", ",")
 
 
+def _grafico(t: pd.DataFrame, inicio: pd.Timestamp) -> go.Figure:
+    """Arriba las rentabilidades; abajo lo cobrado cada año con su crecimiento encima."""
+    hoy = date.today().year
+    x = [f"{a} (en curso)" if a == hoy else str(a) for a in t.index]
+    fig = make_subplots(
+        rows=2, cols=1, shared_xaxes=True, row_heights=[0.55, 0.45], vertical_spacing=0.12,
+        subplot_titles=("Rentabilidad (%)", "Dividendos cobrados y crecimiento"),
+    )
+
+    coste, div = t["Rent. sobre coste (%)"], t["Rent. por dividendo (%)"]
+    for col, otra, nombre, color, relleno in (
+        ("Rent. sobre coste (%)", div, "Sobre coste", "#22c55e", "rgba(34,197,94,0.10)"),
+        ("Rent. por dividendo (%)", coste, "Por dividendo", "#00aaff", "rgba(0,170,255,0.12)"),
+    ):
+        # La etiqueta de la línea más alta va encima; si coinciden, se escribe una sola vez
+        es_coste = nombre == "Sobre coste"
+        arriba = [(v >= o) if es_coste else (v > o) for v, o in zip(t[col], otra)]
+        textos = ["" if not es_coste and _pct(v) == _pct(o) else _pct(v) for v, o in zip(t[col], otra)]
+        fig.add_trace(
+            go.Scatter(
+                x=x, y=t[col], name=nombre, mode="lines+markers+text",
+                line=dict(color=color, width=3, shape="spline", smoothing=0.6),
+                marker=dict(size=9, color="#061024", line=dict(color=color, width=3)),
+                fill="tozeroy", fillcolor=relleno,
+                text=textos, textposition=["top center" if a else "bottom center" for a in arriba], textfont=dict(color=color, size=12),
+                hovertemplate="%{y:.2f} %",
+            ),
+            row=1, col=1,
+        )
+
+    # El primer año completo no se compara con un año de inicio parcial
+    etiquetas = []
+    for anio, fila in t.iterrows():
+        texto = formatear_moneda(fila["Dividendos (€)"])
+        crec = fila["Crecimiento anual (%)"]
+        parcial = inicio.month > 1 and anio == inicio.year + 1
+        if pd.notna(crec) and not parcial:
+            color = "#4ade80" if crec >= 0 else "#f87171"
+            signo = "▲" if crec >= 0 else "▼"
+            texto += f"<br><span style='color:{color}'>{signo} {abs(crec):.0f} %</span>"
+        etiquetas.append(texto)
+
+    fig.add_trace(
+        go.Bar(
+            x=x, y=t["Dividendos (€)"], name="Cobrado", width=0.45, showlegend=False,
+            marker=dict(
+                color=["rgba(143,87,255,0.45)" if a == hoy else "#8f57ff" for a in t.index],
+                cornerradius=8,
+            ),
+            text=etiquetas, textposition="outside", cliponaxis=False, hovertemplate="%{y:,.2f} €",
+        ),
+        row=2, col=1,
+    )
+
+    fig.update_yaxes(visible=False)
+    fig.update_yaxes(range=[0, float(t[["Rent. sobre coste (%)", "Rent. por dividendo (%)"]].max().max()) * 1.25], row=1, col=1)
+    fig.update_yaxes(range=[0, float(t["Dividendos (€)"].max()) * 1.35], row=2, col=1)
+    fig.update_xaxes(type="category", showgrid=False)
+    fig.update_layout(
+        template="plotly_dark", height=580, hovermode="x unified",
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        legend=dict(orientation="h", y=1.1, x=0), margin=dict(l=10, r=10, t=60, b=10),
+    )
+    return fig
+
+
 def mostrar_rentabilidad_dividendos():
     st.markdown("### 💶 Rentabilidad por dividendo de la cartera")
     try:
@@ -76,23 +142,7 @@ def mostrar_rentabilidad_dividendos():
     else:
         k4.metric("Crecimiento anual (5 años)", "—", help="Hacen falta dos años completos.")
 
-    x = [f"{a} (en curso)" if a == date.today().year else str(a) for a in t.index]
-    fig = make_subplots(specs=[[{"secondary_y": True}]])
-    fig.add_trace(
-        go.Bar(x=x, y=t["Crecimiento anual (%)"], name="Crecimiento anual", marker_color="#8f57ff", opacity=0.55),
-        secondary_y=True,
-    )
-    for col, nombre, color in (
-        ("Rent. por dividendo (%)", "Rent. por dividendo", "#00aaff"),
-        ("Rent. sobre coste (%)", "Rent. sobre coste", "#22c55e"),
-    ):
-        fig.add_trace(go.Scatter(x=x, y=t[col], name=nombre, mode="lines+markers", line=dict(color=color, width=3)))
-    fig.update_yaxes(title_text="Rentabilidad (%)", rangemode="tozero", secondary_y=False)
-    fig.update_yaxes(title_text="Crecimiento (%)", showgrid=False, secondary_y=True)
-    fig.update_layout(
-        template="plotly_dark", height=420, hovermode="x unified", xaxis_type="category",
-        legend=dict(orientation="h", y=1.12), margin=dict(l=10, r=10, t=40, b=10),
-    )
+    fig = _grafico(t, serie["Fecha"].min())
     st.plotly_chart(fig, use_container_width=True)
 
     formato = {c: "{:,.2f} €" for c in ("Dividendos (€)", "Invertido (€)", "Valor cartera (€)")}
