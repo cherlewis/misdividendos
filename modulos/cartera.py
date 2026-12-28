@@ -806,6 +806,7 @@ def mostrar_cartera():
     # TAB 5: EVOLUCIÓN Y COMPARATIVA MENSUAL DE DIVIDENDOS
     # -------------------------------------------------------------
     with tab_divs:
+        mostrar_rentabilidad_dividendos()
         mostrar_graficos_dividendos_mensuales()
 
         st.markdown("---")
