@@ -734,7 +734,10 @@ def mostrar_cartera():
                 use_container_width=True,
                 hide_index=True,
             )
-
+            
+    with tab_lotes:
+        mostrar_grafico_operaciones(df_lotes)
+        
     # -------------------------------------------------------------
     # TAB 4: HISTORIAL DE VENTAS REALIZADAS (FIFO)
     # -------------------------------------------------------------
