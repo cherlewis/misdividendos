@@ -14,7 +14,10 @@ from schema_db import Tablas
 from utils import formatear_moneda, get_supabase
 # Para los logos
 from modulos.mapa_cartera import mostrar_mapa_cartera
+
 from modulos.rentabilidad_dividendos import mostrar_rentabilidad_dividendos
+
+from modulos.grafico_operaciones import mostrar_grafico_operaciones
 
 __all__ = ["mostrar_cartera"]
 
