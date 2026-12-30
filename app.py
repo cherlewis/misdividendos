@@ -73,6 +73,12 @@ paginas = {
             icon=":material/edit_note:",
             url_path="movimientos-manuales",
         ),
+       st.Page(
+           mostrar_patrimonio_total,
+           title="Patrimonio Total",
+           icon=":material/savings:",
+           url_path="patrimonio",
+       ),    
     ],
     "Extractores PDF": [
         st.Page(
