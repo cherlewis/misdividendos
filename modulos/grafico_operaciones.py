@@ -117,7 +117,7 @@ def mostrar_grafico_operaciones(df_lotes: pd.DataFrame):
         fig.add_trace(
             go.Scatter(
                 x=sel["fecha"], y=y.values, name=nombre, mode="markers",
-                marker=dict(symbol=simbolo, size=14, color=color, line=dict(width=2, color=color)),
+                marker=dict(symbol=simbolo, size=10, color=color, line=dict(width=1.5, color=color)),
                 text=textos, hovertemplate="%{text}",
             )
         )
