@@ -28,6 +28,8 @@ from modulos.auditorias import (
 
 from modulos.predictor_fiscal import mostrar_predictor_fiscal
 
+from modulos.patrimonio import mostrar_patrimonio_total
+
 # ==========================================
 # 🎨 CONFIGURACIÓN GLOBAL (DEBE IR PRIMERO)
 # ==========================================
