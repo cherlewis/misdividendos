@@ -11,6 +11,15 @@ MESES_ES = [
     "Jul", "Ago", "Sep", "Oct", "Nov", "Dic",
 ]
 
+# Unificación de nombres históricos / alias de una misma empresa
+ALIAS_EMPRESAS = {
+    "R.E.C.(RED)": "REDEIA",
+    "RED ELECTRICA(RED)": "REDEIA",
+    "RED ELECTRICA(REE)": "REDEIA",
+    "RED ELECTRICA": "REDEIA",
+    "RED ELÉCTRICA": "REDEIA",
+}
+
 
 @st.cache_data(ttl=300, show_spinner=False)
 def _cargar_dividendos_supabase() -> pd.DataFrame:
@@ -41,7 +50,14 @@ def _cargar_dividendos_supabase() -> pd.DataFrame:
     df["anio"] = df["fecha_dt"].dt.year.astype(int)
     df["mes_num"] = df["fecha_dt"].dt.month.astype(int)
     df["mes_nombre"] = df["mes_num"].apply(lambda m: MESES_ES[m - 1])
-    df["empresa"] = df["empresa"].fillna("Sin especificar").astype(str).str.strip().str.upper()
+    df["empresa"] = (
+        df["empresa"]
+        .fillna("Sin especificar")
+        .astype(str)
+        .str.strip()
+        .str.upper()
+        .replace(ALIAS_EMPRESAS)
+    )
     df["bruto_ing"] = pd.to_numeric(df["bruto_ing"], errors="coerce").fillna(0.0)
     df["neto_ing"] = pd.to_numeric(df["neto_ing"], errors="coerce").fillna(0.0)
     return df
