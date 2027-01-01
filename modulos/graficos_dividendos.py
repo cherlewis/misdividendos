@@ -1,6 +1,7 @@
 from datetime import datetime
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 from schema_db import Tablas
 from utils import formatear_moneda, get_supabase
@@ -115,115 +116,72 @@ def mostrar_graficos_dividendos_mensuales():
         )
 
     # ---------------------------------------------------------
-    # GRÁFICO 1: Dividendos por mes del año seleccionado (2026)
-    # ---------------------------------------------------------
-    df_anio = (
-        df[df["anio"] == anio_sel]
-        .groupby("mes_num", as_index=False)[col_val]
-        .sum()
-    )
-    base_meses = pd.DataFrame({"mes_num": list(range(1, 13)), "mes_nombre": MESES_ES})
-    df_g1 = base_meses.merge(df_anio, on="mes_num", how="left").fillna({col_val: 0.0})
-
-    total_anio = df_g1[col_val].sum()
-    media_mensual = total_anio / 12.0
-    st.markdown(
-        f"**{anio_sel}** · Total: **{formatear_moneda(total_anio)}** · Media mensual: **{formatear_moneda(media_mensual)}**"
-    )
-
-    fig1 = px.bar(
-        df_g1,
-        x="mes_nombre",
-        y=col_val,
-        text=df_g1[col_val].apply(lambda v: f"{v:,.0f} €".replace(",", ".") if v > 0 else ""),
-        title=f"Dividendos por mes — {anio_sel} ({tipo_importe})",
-        labels={"mes_nombre": "Mes", col_val: etiqueta_val},
-        color_discrete_sequence=["#2E86DE"],
-    )
-    fig1.update_traces(textposition="outside", hovertemplate="<b>%{x}</b><br>%{y:,.2f} €<extra></extra>")
-    fig1.update_layout(
-        xaxis={"categoryorder": "array", "categoryarray": MESES_ES},
-        yaxis_title=etiqueta_val,
-        xaxis_title="",
-        margin=dict(t=50, b=20, l=20, r=20),
-        height=380,
-    )
-    st.plotly_chart(fig1, use_container_width=True)
-
-    # ---------------------------------------------------------
-    # GRÁFICO 2: Comparativa mensual de todos los años
-    # ---------------------------------------------------------
-    if anios_comp:
-        df_comp = (
-            df[df["anio"].isin(anios_comp)]
-            .groupby(["anio", "mes_num"], as_index=False)[col_val]
-            .sum()
-        )
-        grid = pd.MultiIndex.from_product(
-            [sorted(anios_comp), list(range(1, 13))],
-            names=["anio", "mes_num"],
-        ).to_frame(index=False)
-        grid["mes_nombre"] = grid["mes_num"].apply(lambda m: MESES_ES[m - 1])
-        df_g2 = grid.merge(df_comp, on=["anio", "mes_num"], how="left").fillna({col_val: 0.0})
-        df_g2["Año"] = df_g2["anio"].astype(str)
-
-        fig2 = px.bar(
-            df_g2,
-            x="mes_nombre",
-            y=col_val,
-            color="Año",
-            barmode="group",
-            title=f"Comparativa mensual por año ({tipo_importe})",
-            labels={"mes_nombre": "Mes", col_val: etiqueta_val, "Año": "Año"},
-            color_discrete_sequence=px.colors.qualitative.Set2,
-        )
-        fig2.update_traces(hovertemplate="<b>%{x} (%{fullData.name})</b><br>%{y:,.2f} €<extra></extra>")
-        fig2.update_layout(
-            xaxis={"categoryorder": "array", "categoryarray": MESES_ES},
-            yaxis_title=etiqueta_val,
-            xaxis_title="",
-            legend_title_text="Año",
-            margin=dict(t=50, b=20, l=20, r=20),
-            height=420,
-        )
-        st.plotly_chart(fig2, use_container_width=True)
-    else:
-        st.info("Selecciona al menos un año para ver la comparativa mensual.")
-
-    # ---------------------------------------------------------
-    # GRÁFICO 3: Comparativa anual (todos los años con datos)
+    # GRÁFICO 3: Dividendos cobrados y crecimiento (barras violetas)
     # ---------------------------------------------------------
     df_anual = (
         df.groupby("anio", as_index=False)[col_val]
         .sum()
         .sort_values("anio")
+        .reset_index(drop=True)
     )
-    df_anual["Año"] = df_anual["anio"].astype(str)
+    anio_actual_cal = datetime.now().year
+    if anio_actual_cal not in df_anual["anio"].values:
+        df_anual = pd.concat(
+            [df_anual, pd.DataFrame([{"anio": anio_actual_cal, col_val: 0.0}])],
+            ignore_index=True,
+        ).sort_values("anio").reset_index(drop=True)
 
-    fig3 = px.bar(
-        df_anual,
-        x="Año",
-        y=col_val,
-        text=df_anual[col_val].apply(lambda v: f"{v:,.0f} €".replace(",", ".") if v > 0 else ""),
-        title=f"Comparativa anual de dividendos — Todos los años ({tipo_importe})",
-        labels={"Año": "Año", col_val: etiqueta_val},
-        color_discrete_sequence=["#00B894"],
+    df_anual["Año"] = df_anual["anio"].apply(
+        lambda a: f"{int(a)} (en curso)" if int(a) == anio_actual_cal else str(int(a))
     )
-    fig3.update_traces(textposition="outside", hovertemplate="<b>%{x}</b><br>%{y:,.2f} €<extra></extra>")
+    df_anual["Var. YoY (%)"] = df_anual[col_val].pct_change() * 100.0
+
+    # Etiquetas superiores: importe en € + flecha de variación % respecto al año anterior
+    textos_barras = []
+    for i, r in df_anual.iterrows():
+        val_txt = formatear_moneda(float(r[col_val]))
+        yoy = r["Var. YoY (%)"]
+        if i >= 2 and pd.notna(yoy):
+            if yoy >= 0:
+                textos_barras.append(
+                    f"<b>{val_txt}</b><br><span style='color:#00D4AA; font-size:12px;'>▲ {round(yoy):.0f} %</span>"
+                )
+            else:
+                textos_barras.append(
+                    f"<b>{val_txt}</b><br><span style='color:#F87171; font-size:12px;'>▼ {abs(round(yoy)):.0f} %</span>"
+                )
+        else:
+            textos_barras.append(f"<b>{val_txt}</b>")
+
+    fig3 = go.Figure(
+        go.Bar(
+            x=df_anual["Año"],
+            y=df_anual[col_val],
+            marker=dict(color="#9F67FF", cornerradius=10),
+            text=textos_barras,
+            textposition="outside",
+            cliponaxis=False,
+            hovertemplate="<b>%{x}</b><br>%{y:,.2f} €<extra></extra>",
+        )
+    )
     fig3.update_layout(
-        xaxis={"type": "category"},
-        yaxis_title=etiqueta_val,
-        xaxis_title="",
-        margin=dict(t=50, b=20, l=20, r=20),
-        height=380,
+        template="plotly_dark",
+        title=dict(text="Dividendos cobrados y crecimiento", x=0.5, xanchor="center"),
+        xaxis=dict(type="category", title="", showgrid=False),
+        yaxis=dict(visible=False, showgrid=False, rangemode="tozero"),
+        margin=dict(t=65, b=30, l=20, r=20),
+        height=390,
+        showlegend=False,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
     )
     st.plotly_chart(fig3, use_container_width=True)
 
     # ---------------------------------------------------------
-    # RESUMEN DE CRECIMIENTO: AÑO A AÑO Y CAGR (PRIMER -> ÚLTIMO)
+    # RESUMEN DE CRECIMIENTO: AÑO A AÑO Y CAGR (PRIMER -> ÚLTIMO COMPLETO)
     # ---------------------------------------------------------
-    if len(df_anual) >= 2:
-        df_anual_calc = df_anual.sort_values("anio").reset_index(drop=True).copy()
+    df_anual_calc = df_anual[df_anual[col_val] > 0].sort_values("anio").reset_index(drop=True).copy()
+    if len(df_anual_calc) >= 2:
         df_anual_calc["Var. YoY (%)"] = df_anual_calc[col_val].pct_change() * 100.0
 
         anio_ini = int(df_anual_calc.loc[0, "anio"])
