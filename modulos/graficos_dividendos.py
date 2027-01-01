@@ -84,39 +84,19 @@ def mostrar_graficos_dividendos_mensuales():
         st.info("Todavía no hay dividendos registrados en la base de datos para generar los gráficos.")
         return
 
-    col_opt1, col_opt2, col_opt3 = st.columns([1.2, 1.2, 2.0])
-    with col_opt1:
-        tipo_importe = st.radio(
-            "Mostrar importes en:",
-            ["Neto (€)", "Bruto (€)"],
-            horizontal=True,
-            key="graf_div_tipo_importe",
-        )
+    tipo_importe = st.radio(
+        "Mostrar importes en:",
+        ["Neto (€)", "Bruto (€)"],
+        horizontal=True,
+        key="graf_div_tipo_importe",
+    )
     col_val = "neto_ing" if tipo_importe.startswith("Neto") else "bruto_ing"
     etiqueta_val = "Dividendo Neto (€)" if tipo_importe.startswith("Neto") else "Dividendo Bruto (€)"
 
     anios_disponibles = sorted(df["anio"].unique().tolist(), reverse=True)
-    anio_actual = datetime.now().year
-    anio_default = anio_actual if anio_actual in anios_disponibles else anios_disponibles[0]
-
-    with col_opt2:
-        anio_sel = st.selectbox(
-            "Año del primer gráfico:",
-            options=anios_disponibles,
-            index=anios_disponibles.index(anio_default),
-            key="graf_div_anio_actual",
-        )
-
-    with col_opt3:
-        anios_comp = st.multiselect(
-            "Años a comparar (segundo gráfico):",
-            options=sorted(anios_disponibles),
-            default=sorted(anios_disponibles),
-            key="graf_div_anios_comp",
-        )
 
     # ---------------------------------------------------------
-    # GRÁFICO 3: Dividendos cobrados y crecimiento (barras violetas)
+    # GRÁFICO: Dividendos cobrados y crecimiento (barras violetas)
     # ---------------------------------------------------------
     df_anual = (
         df.groupby("anio", as_index=False)[col_val]
